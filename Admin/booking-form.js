@@ -236,6 +236,73 @@
     if ($('bk-dp')) $('bk-dp').value = total === '' ? '' : Math.round(total * 0.2);
   }
 
+  var addonDishes = [];
+  function ensureMenuAddonPicker() {
+    if (typeof document.createElement !== 'function') return;
+    var reqEl = $('bk-addreq');
+    if (!reqEl || !reqEl.parentNode || $('bk-addon-picker-wrap')) return;
+    var wrap = document.createElement('div');
+    wrap.id = 'bk-addon-picker-wrap';
+    wrap.style.marginTop = '6px';
+    wrap.innerHTML = '<button type="button" id="bk-addon-toggle" class="btn btn-outline btn-sm">+ Add Menu Dishes (Auto-Price)</button>' +
+      '<div id="bk-addon-list" style="display:none;margin-top:8px;padding:10px;border:1px solid #d9c39a;border-radius:8px;background:#fffdf8;max-height:170px;overflow-y:auto"></div>';
+    reqEl.parentNode.appendChild(wrap);
+    var toggle = $('bk-addon-toggle');
+    var listEl = $('bk-addon-list');
+    if (toggle && listEl) {
+      toggle.addEventListener('click', function () {
+        var open = listEl.style.display !== 'none';
+        listEl.style.display = open ? 'none' : 'block';
+        if (!open) renderMenuAddonCheckboxes();
+      });
+    }
+    if (!addonDishes.length && typeof fetch === 'function') {
+      fetch('/dishes').then(function (r) { return r.ok ? r.json() : []; }).then(function (rows) {
+        addonDishes = Array.isArray(rows) ? rows.filter(function (d) { return !Number(d.is_archived); }) : [];
+      }).catch(function () { addonDishes = []; });
+    }
+  }
+
+  function renderMenuAddonCheckboxes() {
+    var listEl = $('bk-addon-list');
+    if (!listEl) return;
+    var pkg = selectedPackage();
+    var basePax = pkg ? (Number(pkg.max_guests || pkg.maxGuests || pkg.min_guests || pkg.minGuests || 50) || 50) : 50;
+    var scale = basePax > 0 ? (basePax / 50) : 1;
+    var prevChecked = new Set(Array.from(listEl.querySelectorAll('input[type="checkbox"]:checked')).map(function (c) { return c.value; }));
+    if (!addonDishes.length) {
+      listEl.innerHTML = '<small style="color:var(--text-muted)">No menu dishes loaded.</small>';
+      return;
+    }
+    listEl.innerHTML = '<div style="font-size:11.5px;color:#65523b;margin-bottom:6px">Prices scaled for <strong>' + basePax + ' pax</strong> (' + scale + 'x base 50-pax price):</div>' +
+      addonDishes.map(function (d) {
+        var est = Math.round((Number(d.price != null ? d.price : 2000) || 0) * scale);
+        var chk = prevChecked.has(String(d.name)) ? ' checked' : '';
+        return '<label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border:1px solid #ece0c8;border-radius:6px;margin-bottom:4px;font-size:12.5px;cursor:pointer">' +
+          '<span><input type="checkbox" value="' + String(d.name).replace(/"/g, '&quot;') + '" data-est="' + est + '"' + chk + '> ' + String(d.name) + ' <small style="color:#77664e">(' + String(d.category) + ')</small></span>' +
+          '<strong style="color:#76501c">+₱' + est.toLocaleString('en-PH') + '</strong></label>';
+      }).join('');
+    listEl.querySelectorAll('input[type="checkbox"]').forEach(function (cb) {
+      cb.addEventListener('change', syncAddonDishesToBooking);
+    });
+  }
+
+  function syncAddonDishesToBooking() {
+    var listEl = $('bk-addon-list');
+    if (!listEl) return;
+    var chosen = Array.from(listEl.querySelectorAll('input[type="checkbox"]:checked'));
+    if (chosen.length) {
+      var names = chosen.map(function (cb) { return cb.value + ' (+₱' + Number(cb.dataset.est || 0).toLocaleString('en-PH') + ')'; });
+      var totalAddon = chosen.reduce(function (s, cb) { return s + (Number(cb.dataset.est) || 0); }, 0);
+      if ($('bk-addreq')) $('bk-addreq').value = 'Extra menu: ' + names.join(', ');
+      if ($('bk-addcost')) $('bk-addcost').value = totalAddon;
+    } else {
+      if ($('bk-addreq') && String($('bk-addreq').value || '').startsWith('Extra menu:')) $('bk-addreq').value = '';
+      if ($('bk-addcost')) $('bk-addcost').value = '';
+    }
+    recalc();
+  }
+
   function onPackageChange() {
     var pkg = selectedPackage(), addEl = $('bk-addguests');
     if (addEl) {
@@ -243,11 +310,20 @@
       hint(addEl, pkg ? ('Includes ' + (basePax ? basePax + ' pax' : 'package capacity') + '. Optional extra guests: \u20b1350/person.') : 'Optional additional guests (\u20b1350 per person).');
       checkGuests(false);
     }
+    if ($('bk-addon-list') && $('bk-addon-list').style.display !== 'none') {
+      renderMenuAddonCheckboxes();
+      if ($('bk-addon-list').querySelector('input[type="checkbox"]:checked')) syncAddonDishesToBooking();
+    }
     recalc();
   }
 
   /* ----------------------------------------------------------------- Setup */
   function prepareFields() {
+    ensureMenuAddonPicker();
+    if ($('bk-addon-list')) {
+      $('bk-addon-list').style.display = 'none';
+      $('bk-addon-list').querySelectorAll('input[type="checkbox"]').forEach(function (c) { c.checked = false; });
+    }
     var date = $('bk-date'), time = $('bk-time');
     if (date) date.min = todayStr();
     if (time) { hint(time, 'Type or choose a time between ' + fmt12(OPEN) + ' and ' + fmt12(CLOSE) + '.'); }

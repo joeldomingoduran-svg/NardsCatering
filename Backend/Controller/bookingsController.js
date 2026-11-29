@@ -336,8 +336,10 @@ exports.createBooking = async (req, res) => {
         }
       } catch (pkgCheckErr) {}
 
-      // Validate customer menu selections (+₱2,000 per extra main course beyond package allowance).
+      // Validate customer menu selections using each dish's 50-pax base price scaled to package pax.
       const mainLimit = Math.max(0, Number(pkgRows[0].main_course_limit) || 0);
+      const pkgPax = Number(pkgRows[0].max_guests) || Number(pkgRows[0].min_guests) || 50;
+      const paxScale = pkgPax > 0 ? (pkgPax / 50) : 1;
       let parsedMenus = [];
       if (typeof selectedMenus === 'string' && selectedMenus.trim()) {
         try { const arr = JSON.parse(selectedMenus); if (Array.isArray(arr)) parsedMenus = arr; } catch (e) {
@@ -346,20 +348,46 @@ exports.createBooking = async (req, res) => {
       } else if (Array.isArray(selectedMenus)) {
         parsedMenus = selectedMenus;
       }
+      let extraMenuSummary = '';
       try {
-        const [dishRows] = await pool.query("SELECT name, category FROM Dishes WHERE COALESCE(is_archived, 0) = 0 ORDER BY category ASC, name ASC");
-        const validMainNames = new Set(dishRows.filter((d) => String(d.category || '').toLowerCase() !== 'dessert').map((d) => d.name));
-        const dessertNames = dishRows.filter((d) => String(d.category || '').toLowerCase() === 'dessert').map((d) => d.name);
-        const chosenMains = [...new Set(parsedMenus.map((s) => String(s || '').trim()).filter((n) => validMainNames.has(n)))];
+        const [dishRows] = await pool.query("SELECT name, category, COALESCE(price, 2000) AS price FROM Dishes WHERE COALESCE(is_archived, 0) = 0 ORDER BY category ASC, name ASC");
+        const dishPriceByName = new Map();
+        const validMainNames = new Set();
+        const dessertNames = [];
+        for (const d of dishRows) {
+          if (String(d.category || '').toLowerCase() === 'dessert') {
+            dessertNames.push(d.name);
+          } else {
+            validMainNames.add(d.name);
+            dishPriceByName.set(d.name, Number(d.price) >= 0 ? Number(d.price) : 2000);
+          }
+        }
+        const chosenMains = [];
+        const seenChosen = new Set();
+        for (const rawName of parsedMenus) {
+          const cleanName = String(rawName || '').trim();
+          if (validMainNames.has(cleanName) && !seenChosen.has(cleanName)) {
+            seenChosen.add(cleanName);
+            chosenMains.push(cleanName);
+          }
+        }
         if (mainLimit > 0 && validMainNames.size > 0) {
           if (chosenMains.length < Math.min(mainLimit, validMainNames.size)) {
             return res.status(400).json({ error: `Please select at least ${mainLimit} preferred main course(s) for ${pkgRows[0].name}.` });
           }
-          const extraDishesCount = Math.max(0, chosenMains.length - mainLimit);
-          extraMenuCost = extraDishesCount * 2000;
-          selectedMenusText = JSON.stringify({ main: chosenMains, desserts: dessertNames, extraCount: extraDishesCount, extraCost: extraMenuCost });
+          const extraMains = chosenMains.slice(mainLimit);
+          const extraItems = extraMains.map((dishName) => {
+            const baseDishPrice = dishPriceByName.has(dishName) ? dishPriceByName.get(dishName) : 2000;
+            const scaledPrice = Math.round(baseDishPrice * paxScale);
+            return { name: dishName, price: scaledPrice };
+          });
+          extraMenuCost = extraItems.reduce((sum, item) => sum + item.price, 0);
+          if (extraItems.length) {
+            extraMenuSummary = `Extra menu (${pkgPax} pax): ${extraItems.map((it) => `${it.name} (+₱${it.price.toLocaleString('en-PH')})`).join(', ')}`;
+          }
+          selectedMenusText = JSON.stringify({ main: chosenMains, desserts: dessertNames, extraCount: extraItems.length, extraItems, extraCost: extraMenuCost });
         } else if (mainLimit === 0 && validMainNames.size > 0) {
-          selectedMenusText = JSON.stringify({ main: Array.from(validMainNames), desserts: dessertNames, extraCount: 0, extraCost: 0 });
+          selectedMenusText = JSON.stringify({ main: Array.from(validMainNames), desserts: dessertNames, extraCount: 0, extraItems: [], extraCost: 0 });
         }
       } catch (e) {}
 
@@ -372,6 +400,7 @@ exports.createBooking = async (req, res) => {
       optionValue = paymentOption;
       refValue = hasRef ? String(gcashRef).trim() : null;
       proofPath = req.file ? req.file.url : null;
+      req._extraMenuSummary = extraMenuSummary;
     }
 
     const transportMeta = resolveTransportMeta(address, distanceKm, !req.internalBooking);
@@ -380,7 +409,7 @@ exports.createBooking = async (req, res) => {
     const [result] = await pool.query(
       `INSERT INTO Bookings (clientName, address, eventType, package, eventDate, eventTime, phone, email, guests, status, notes, paymentOption, amountDue, gcashRef, paymentProof, paymentDeadline, termsAcceptedAt, termsVersion, additional_request, additional_cost)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${deadlineSql}, ?, ?, ?, ?)`,
-      [clientName, address, eventType, eventPackage, eventDate, validTime(eventTime), phone, email || null, totalGuestsToStore, "pending", notes || null, optionValue, amountDue, refValue, proofPath, optionValue ? new Date() : null, optionValue ? TERMS_VERSION : null, req.internalBooking ? String(additionalRequest || '') || null : (extraMenuCost > 0 ? `Extra menu selections (+₱${extraMenuCost.toLocaleString('en-PH')})` : null), req.internalBooking ? Number(additionalCost || 0) : extraMenuCost]
+      [clientName, address, eventType, eventPackage, eventDate, validTime(eventTime), phone, email || null, totalGuestsToStore, "pending", notes || null, optionValue, amountDue, refValue, proofPath, optionValue ? new Date() : null, optionValue ? TERMS_VERSION : null, req.internalBooking ? String(additionalRequest || '') || null : (req._extraMenuSummary || (extraMenuCost > 0 ? `Extra menu selections (+₱${extraMenuCost.toLocaleString('en-PH')})` : null)), req.internalBooking ? Number(additionalCost || 0) : extraMenuCost]
     );
     if (addGuestsCount > 0) {
       try { await pool.query('UPDATE Bookings SET additional_guests = ? WHERE id = ?', [addGuestsCount, result.insertId]); } catch (e) {}

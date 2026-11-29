@@ -203,7 +203,7 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Dish Name</th><th>Category</th><th>Actions</th></tr>
+              <tr><th>Dish Name</th><th>Category</th><th>Add-On Price (50 pax)</th><th>Actions</th></tr>
             </thead>
             <tbody id="dishes-tbody"></tbody>
           </table>
@@ -212,7 +212,7 @@
       <div class="card" id="dishes-archive-section" style="display:none;margin-top:16px">
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Dish Name</th><th>Category</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Dish Name</th><th>Category</th><th>Add-On Price (50 pax)</th><th>Actions</th></tr></thead>
             <tbody id="dishes-archive-tbody"></tbody>
           </table>
         </div>
@@ -714,6 +714,7 @@
           <option value="Other">Other</option>
         </select>
       </div>
+      <div class="form-group full"><label>Additional Menu Price (50 pax, &#8369;) *</label><input id="dsh-price" type="number" min="0" step="50" placeholder="e.g. 2500"></div>
     </div>
     <div class="modal-actions">
       <button class="btn btn-outline" onclick="closeModal('dish-modal')">Cancel</button>
@@ -2867,9 +2868,12 @@ async function renderDishes(refresh = true) {
   const items  = dishesList.filter(d => Boolean(Number(d.is_archived)) === dishArchiveView
     && (!search || d.name.toLowerCase().includes(search) || d.category.toLowerCase().includes(search)));
   document.getElementById('dishes-tbody').innerHTML = items.length
-    ? items.map(d => `<tr>
-        <td><strong>${d.name}</strong></td>
-        <td><span class="badge badge-info" style="font-size:11px">${d.category}</span></td>
+    ? items.map(d => {
+        const dPrice = Number(d.price != null ? d.price : 2000) || 0;
+        return `<tr>
+        <td><strong>${auditEscape(d.name)}</strong></td>
+        <td><span class="badge badge-info" style="font-size:11px">${auditEscape(d.category)}</span></td>
+        <td><strong>&#8369;${dPrice.toLocaleString('en-PH')}</strong> <small style="color:var(--text-muted)">(50 pax)</small></td>
         <td><div style="display:flex;gap:6px">
           ${dishArchiveView
             ? `<button class="btn btn-success btn-sm" onclick="restoreDish(${d.id})">Restore</button>`
@@ -2877,13 +2881,14 @@ async function renderDishes(refresh = true) {
                <button class="btn btn-outline btn-sm" onclick="openDishModal(${d.id})">Edit</button>
                <button class="btn btn-danger btn-sm" onclick="deleteDish(${d.id})">Archive</button>`}
         </div></td>
-      </tr>`).join('')
-    : `<tr><td colspan="3"><div class="empty-state"><div class="empty-icon">🍜</div><p>No dishes yet. Add your first dish.</p></div></td></tr>`;
+      </tr>`;
+      }).join('')
+    : `<tr><td colspan="4"><div class="empty-state"><div class="empty-icon">🍜</div><p>No dishes yet. Add your first dish.</p></div></td></tr>`;
 
   const archiveItems = dishesList.filter(d => Boolean(Number(d.is_archived)));
   document.getElementById('dishes-archive-tbody').innerHTML = archiveItems.length
-    ? archiveItems.map(d => `<tr><td><strong>${d.name}</strong></td><td>${d.category}</td><td><button class="btn btn-success btn-sm" onclick="restoreDish(${d.id})">Restore</button></td></tr>`).join('')
-    : `<tr><td colspan="3"><div class="empty-state"><div class="empty-icon">📦</div><p>No archived dishes.</p></div></td></tr>`;
+    ? archiveItems.map(d => `<tr><td><strong>${auditEscape(d.name)}</strong></td><td>${auditEscape(d.category)}</td><td>&#8369;${(Number(d.price != null ? d.price : 2000) || 0).toLocaleString('en-PH')}</td><td><button class="btn btn-success btn-sm" onclick="restoreDish(${d.id})">Restore</button></td></tr>`).join('')
+    : `<tr><td colspan="4"><div class="empty-state"><div class="empty-icon">📦</div><p>No archived dishes.</p></div></td></tr>`;
   document.getElementById('dishes-active-section').style.display = dishArchiveView ? 'none' : 'block';
   document.getElementById('dishes-archive-section').style.display = dishArchiveView ? 'block' : 'none';
   document.getElementById('dishes-active-btn').className = `btn ${dishArchiveView ? 'btn-outline' : 'btn-primary'}`;
@@ -2900,6 +2905,8 @@ function openDishModal(dishId) {
   editDishId = dishId || null;
   document.getElementById('dish-modal-title').textContent = dish ? 'Edit Dish' : 'Add Dish';
   document.getElementById('dsh-name').value = dish ? dish.name     : '';
+  const priceEl = document.getElementById('dsh-price');
+  if (priceEl) priceEl.value = dish ? (dish.price != null ? Number(dish.price) : 2000) : 2500;
   const catSel = document.getElementById('dsh-cat');
   const desired = dish ? dish.category : (Array.from(catSel.options).some(o => o.value === 'Main Course') ? 'Main Course' : (catSel.options[0]?.value || ''));
   if (dish && desired && !Array.from(catSel.options).some(o => o.value === desired)) {
@@ -2912,7 +2919,10 @@ function openDishModal(dishId) {
 async function saveDish() {
   const name     = document.getElementById('dsh-name').value.trim();
   const category = document.getElementById('dsh-cat').value;
+  const priceRaw = document.getElementById('dsh-price')?.value;
+  const price    = priceRaw === undefined || priceRaw === '' ? 2000 : Number(priceRaw);
   if (!name) { notify('Dish name is required', '⚠️'); return; }
+  if (!Number.isFinite(price) || price < 0) { notify('Enter a valid non-negative price.', '⚠️'); return; }
   if (typeof window.isValidHumanText === 'function' && !window.isValidHumanText(name, 2)) { notify('Enter a valid dish name (letters required).', '⚠️'); return; }
   const duplicate = dishesList.find(dish => dish.id !== editDishId
     && String(dish.name || '').trim().toLowerCase() === name.toLowerCase());
@@ -2920,7 +2930,7 @@ async function saveDish() {
     notify('A dish with this name already exists. Restore or edit the existing item.', '⚠️');
     return;
   }
-  const body = { name, category };
+  const body = { name, category, price };
   try {
     const url    = editDishId ? `${API}/dishes/${editDishId}` : `${API}/dishes`;
     const method = editDishId ? 'PUT' : 'POST';

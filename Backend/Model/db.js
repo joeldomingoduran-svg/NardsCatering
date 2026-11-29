@@ -127,6 +127,9 @@ async function ensureExtraSchema() {
   if (!(await columnExists('Packages', 'main_course_limit'))) {
     await pool.query('ALTER TABLE Packages ADD COLUMN IF NOT EXISTS main_course_limit integer NOT NULL DEFAULT 0');
   }
+  if (!(await columnExists('Dishes', 'price'))) {
+    await pool.query('ALTER TABLE Dishes ADD COLUMN IF NOT EXISTS price numeric(10, 2) NOT NULL DEFAULT 2000');
+  }
   if (!(await columnExists('Bookings', 'refund_receipt'))) {
     await pool.query('ALTER TABLE Bookings ADD COLUMN IF NOT EXISTS refund_receipt varchar(255)');
     await pool.query('ALTER TABLE Bookings ADD COLUMN IF NOT EXISTS selected_menus text');
@@ -242,6 +245,8 @@ async function ensureExtraSchema() {
   await require('./permissions').seedPermissions();
   await require('../Controller/dropdownsController').seedDropdowns();
   await seedNardsMenuCatalog();
+  await seedNardsMenuInventory();
+  await seedNardsDishPricesAndPax();
 }
 
 async function seedNardsMenuCatalog() {
@@ -285,10 +290,10 @@ async function seedNardsMenuCatalog() {
   ];
 
   const PACKAGES = [
-    { name: 'Package A', price: 25000, limit: 3, popular: 0, freebies: ['Nard\'s Design & Setup', '3 Main Courses + All Desserts Included', 'Extra Dish Option (+₱2,000/dish)'] },
-    { name: 'Package B', price: 35000, limit: 5, popular: 0, freebies: ['Nard\'s Design & Setup', '5 Main Courses + All Desserts Included', 'Extra Dish Option (+₱2,000/dish)'] },
-    { name: 'Package C', price: 48000, limit: 8, popular: 1, freebies: ['Nard\'s Design & Setup', '8 Main Courses + All Desserts Included', 'Extra Dish Option (+₱2,000/dish)'] },
-    { name: 'Package D', price: 75000, limit: 0, popular: 0, freebies: ['Nard\'s Complete Full Design & Setup', 'All 28 Main Courses Included', 'All 3 Desserts Included'] }
+    { name: 'Package A', price: 25000, pax: 50, limit: 3, popular: 0, freebies: ['Nard\'s Design & Setup', '3 Main Courses + All Desserts Included', 'Extra Dish Option available'] },
+    { name: 'Package B', price: 35000, pax: 75, limit: 5, popular: 0, freebies: ['Nard\'s Design & Setup', '5 Main Courses + All Desserts Included', 'Extra Dish Option available'] },
+    { name: 'Package C', price: 48000, pax: 100, limit: 8, popular: 1, freebies: ['Nard\'s Design & Setup', '8 Main Courses + All Desserts Included', 'Extra Dish Option available'] },
+    { name: 'Package D', price: 75000, pax: 125, limit: 0, popular: 0, freebies: ['Nard\'s Complete Full Design & Setup', 'All 28 Main Courses Included', 'All 3 Desserts Included'] }
   ];
 
   const conn = await pool.getConnection();
@@ -312,8 +317,8 @@ async function seedNardsMenuCatalog() {
 
     for (const pkg of PACKAGES) {
       const [pRes] = await conn.query(
-        'INSERT INTO Packages (name, price, min_guests, max_guests, main_course_limit, is_archived, is_popular) VALUES (?, ?, 0, 100, ?, 0, ?)',
-        [pkg.name, pkg.price, pkg.limit, pkg.popular]
+        'INSERT INTO Packages (name, price, min_guests, max_guests, main_course_limit, is_archived, is_popular) VALUES (?, ?, 0, ?, ?, 0, ?)',
+        [pkg.name, pkg.price, pkg.pax, pkg.limit, pkg.popular]
       );
       const pkgId = pRes.insertId;
       for (const f of pkg.freebies) {
@@ -330,6 +335,205 @@ async function seedNardsMenuCatalog() {
   } catch (err) {
     await conn.rollback();
     console.error('seedNardsMenuCatalog error:', err.message);
+  } finally {
+    conn.release();
+  }
+}
+
+async function seedNardsMenuInventory() {
+  if (typeof pool.connect !== 'function') return;
+  const SEED_KEY = 'nardsMenuInventory_2026_11_v1';
+  const [done] = await pool.query('SELECT settingKey FROM Settings WHERE settingKey = ? LIMIT 1', [SEED_KEY]);
+  if (done.length) return;
+
+  const INVENTORY_ITEMS = [
+    // Meat & Poultry (perishables)
+    { name: 'Chicken Breast Fillet', category: 'Meat & Poultry', unit: 'kg', quantity: 80, threshold: 15, good_level: 45, is_perishable: 1, expiry_date: '2026-12-12', cost_per_unit: 240, supplier: 'Bounty Fresh' },
+    { name: 'Pork Kasim', category: 'Meat & Poultry', unit: 'kg', quantity: 120, threshold: 20, good_level: 60, is_perishable: 1, expiry_date: '2026-12-08', cost_per_unit: 340, supplier: 'Monterey Meatshop' },
+    { name: 'Pork Belly (Liempo)', category: 'Meat & Poultry', unit: 'kg', quantity: 85, threshold: 15, good_level: 50, is_perishable: 1, expiry_date: '2026-12-09', cost_per_unit: 370, supplier: 'Monterey Meatshop' },
+    { name: 'Pork Spare Ribs', category: 'Meat & Poultry', unit: 'kg', quantity: 75, threshold: 15, good_level: 45, is_perishable: 1, expiry_date: '2026-12-10', cost_per_unit: 360, supplier: 'Monterey Meatshop' },
+    { name: 'Ham Slices', category: 'Meat & Poultry', unit: 'kg', quantity: 40, threshold: 8, good_level: 25, is_perishable: 1, expiry_date: '2026-12-18', cost_per_unit: 320, supplier: 'Purefoods' },
+    { name: 'Quail Eggs (Pugo)', category: 'Meat & Poultry', unit: 'pcs', quantity: 300, threshold: 60, good_level: 180, is_perishable: 1, expiry_date: '2026-12-05', cost_per_unit: 4, supplier: 'Balintawak Market' },
+    // Seafood (perishables)
+    { name: 'Cream Dory Fish Fillet', category: 'Seafood', unit: 'kg', quantity: 70, threshold: 15, good_level: 45, is_perishable: 1, expiry_date: '2026-12-11', cost_per_unit: 230, supplier: 'Navotas Fish Port' },
+    { name: 'Whole Tilapia', category: 'Seafood', unit: 'kg', quantity: 65, threshold: 12, good_level: 40, is_perishable: 1, expiry_date: '2026-12-04', cost_per_unit: 155, supplier: 'Rizal Fresh Market' },
+    { name: 'Mixed Seafood (Shrimp & Squid)', category: 'Seafood', unit: 'kg', quantity: 55, threshold: 12, good_level: 35, is_perishable: 1, expiry_date: '2026-12-07', cost_per_unit: 420, supplier: 'Navotas Fish Port' },
+    // Vegetables (perishables + pantry)
+    { name: 'Fresh Broccoli', category: 'Vegetables', unit: 'kg', quantity: 45, threshold: 10, good_level: 30, is_perishable: 1, expiry_date: '2026-12-06', cost_per_unit: 190, supplier: 'Baguio Veggies' },
+    { name: 'Cabbage & Baguio Beans', category: 'Vegetables', unit: 'kg', quantity: 50, threshold: 10, good_level: 30, is_perishable: 1, expiry_date: '2026-12-06', cost_per_unit: 115, supplier: 'Baguio Veggies' },
+    { name: 'Mixed Vegetables (Corn, Peas, Carrots)', category: 'Vegetables', unit: 'kg', quantity: 60, threshold: 12, good_level: 36, is_perishable: 1, expiry_date: '2027-01-10', cost_per_unit: 140, supplier: 'Highland Harvest' },
+    { name: 'Ripe Mango Cubes', category: 'Vegetables', unit: 'kg', quantity: 45, threshold: 10, good_level: 28, is_perishable: 1, expiry_date: '2026-12-07', cost_per_unit: 195, supplier: 'Guimaras Mango Supply' },
+    { name: 'Dried Taro Leaves (Gabi)', category: 'Vegetables', unit: 'kg', quantity: 35, threshold: 8, good_level: 20, is_perishable: 0, expiry_date: null, cost_per_unit: 180, supplier: 'Bicol Express Supply' },
+    { name: 'Button Mushrooms', category: 'Vegetables', unit: 'cans', quantity: 45, threshold: 10, good_level: 30, is_perishable: 0, expiry_date: null, cost_per_unit: 65, supplier: 'Jolly Pantry' },
+    // Dairy & Dessert Perishables + Pantry
+    { name: 'Shredded Young Coconut (Buko)', category: 'Dairy', unit: 'kg', quantity: 45, threshold: 10, good_level: 28, is_perishable: 1, expiry_date: '2026-12-05', cost_per_unit: 145, supplier: 'Laguna Buko Fresh' },
+    { name: 'Cheddar Cheese', category: 'Dairy', unit: 'boxes', quantity: 35, threshold: 8, good_level: 25, is_perishable: 1, expiry_date: '2027-01-15', cost_per_unit: 185, supplier: 'Magnolia Dairy' },
+    { name: 'All-Purpose Cream', category: 'Dairy', unit: 'boxes', quantity: 50, threshold: 12, good_level: 35, is_perishable: 1, expiry_date: '2027-01-20', cost_per_unit: 68, supplier: 'Nestle Cream' },
+    { name: 'Salted Butter', category: 'Dairy', unit: 'boxes', quantity: 40, threshold: 8, good_level: 24, is_perishable: 1, expiry_date: '2027-01-25', cost_per_unit: 125, supplier: 'Anchor Dairy' },
+    { name: 'Coconut Milk (Gata)', category: 'Dairy', unit: 'cans', quantity: 55, threshold: 12, good_level: 35, is_perishable: 0, expiry_date: null, cost_per_unit: 58, supplier: 'Coco Mama' },
+    { name: 'Sweetened Condensed Milk', category: 'Dairy', unit: 'cans', quantity: 80, threshold: 16, good_level: 48, is_perishable: 0, expiry_date: null, cost_per_unit: 62, supplier: 'Alaska Milk' },
+    // Spices, Condiments, Grains & Dessert Mixes
+    { name: 'Breadcrumbs', category: 'Grains & Rice', unit: 'kg', quantity: 30, threshold: 8, good_level: 20, is_perishable: 0, expiry_date: null, cost_per_unit: 110, supplier: 'Golden Fiesta' },
+    { name: 'Pineapple Chunks', category: 'Other', unit: 'cans', quantity: 48, threshold: 12, good_level: 36, is_perishable: 0, expiry_date: null, cost_per_unit: 95, supplier: 'Del Monte' },
+    { name: 'Tomato Sauce', category: 'Spices & Condiments', unit: 'cans', quantity: 60, threshold: 15, good_level: 40, is_perishable: 0, expiry_date: null, cost_per_unit: 48, supplier: 'Del Monte' },
+    { name: 'Oyster Sauce', category: 'Spices & Condiments', unit: 'L', quantity: 25, threshold: 5, good_level: 15, is_perishable: 0, expiry_date: null, cost_per_unit: 165, supplier: 'Mama Sita' },
+    { name: 'Soy Sauce', category: 'Spices & Condiments', unit: 'L', quantity: 40, threshold: 8, good_level: 24, is_perishable: 0, expiry_date: null, cost_per_unit: 72, supplier: 'Datu Puti' },
+    { name: 'BBQ Marinade Sauce', category: 'Spices & Condiments', unit: 'L', quantity: 30, threshold: 6, good_level: 18, is_perishable: 0, expiry_date: null, cost_per_unit: 145, supplier: 'Mama Sita' },
+    { name: 'Pandan Gulaman & Sago Pearls', category: 'Other', unit: 'boxes', quantity: 40, threshold: 10, good_level: 25, is_perishable: 0, expiry_date: null, cost_per_unit: 95, supplier: 'Mr. Hat Gulaman' },
+    { name: 'Instant Black Coffee & Jelly Mix', category: 'Beverages', unit: 'boxes', quantity: 36, threshold: 8, good_level: 24, is_perishable: 0, expiry_date: null, cost_per_unit: 120, supplier: 'Nescafe' }
+  ];
+
+  // Partial menu-to-ingredient links covering representative dishes from every category.
+  const DISH_INGREDIENTS = {
+    'Cordon Blue': [['Chicken Breast Fillet', 4], ['Ham Slices', 3], ['Cheddar Cheese', 3], ['Breadcrumbs', 2]],
+    'Chicken Caldereta': [['Chicken Breast Fillet', 4], ['Tomato Sauce', 3], ['Carrots', 4], ['Onion', 4]],
+    'Chicken Teriyaki': [['Chicken Breast Fillet', 4], ['Soy Sauce', 2], ['Garlic', 4]],
+    'Chicken Pastel': [['Chicken Breast Fillet', 4], ['All-Purpose Cream', 3], ['Button Mushrooms', 3]],
+    'Chicken Pininyahan': [['Chicken Breast Fillet', 4], ['Pineapple Chunks', 4], ['All-Purpose Cream', 3]],
+    'Chopsuey': [['Cabbage & Baguio Beans', 4], ['Fresh Broccoli', 3], ['Carrots', 4]],
+    'Lumpia Sariwa': [['Cabbage & Baguio Beans', 3], ['Garlic', 3]],
+    'Laing Special': [['Dried Taro Leaves (Gabi)', 3], ['Coconut Milk (Gata)', 4]],
+    'Mix Veg with Butter': [['Mixed Vegetables (Corn, Peas, Carrots)', 4], ['Salted Butter', 3]],
+    'Pork Menudo': [['Pork Kasim', 5], ['Tomato Sauce', 3], ['Carrots', 4]],
+    'Pork w/ Mushroom': [['Pork Kasim', 5], ['Button Mushrooms', 3], ['Oyster Sauce', 2]],
+    'Pork w/ Broccoli': [['Pork Kasim', 5], ['Fresh Broccoli', 4], ['Oyster Sauce', 2]],
+    'Pork Hamonado': [['Pork Belly (Liempo)', 5], ['Pineapple Chunks', 4], ['Soy Sauce', 2]],
+    'Pork w/ Oyster Sauce w/ Pugo': [['Pork Kasim', 5], ['Oyster Sauce', 2], ['Quail Eggs (Pugo)', 30]],
+    'Spare Ribs w/ BBQ Sauce': [['Pork Spare Ribs', 6], ['BBQ Marinade Sauce', 2]],
+    'Pork BBQ': [['Pork Belly (Liempo)', 5], ['BBQ Marinade Sauce', 2], ['Soy Sauce', 2]],
+    'Fish Fillet w/ Sweet & Sour Sauce': [['Cream Dory Fish Fillet', 5], ['Pineapple Chunks', 2], ['Tomato Sauce', 2]],
+    'Pinaputok na Tilapia': [['Whole Tilapia', 6], ['Onion', 4], ['Garlic', 3]],
+    'Mix Seafoods w/ Butter': [['Mixed Seafood (Shrimp & Squid)', 5], ['Salted Butter', 3], ['Garlic', 3]],
+    'Buko Pandan': [['Shredded Young Coconut (Buko)', 4], ['Pandan Gulaman & Sago Pearls', 3], ['Sweetened Condensed Milk', 4], ['All-Purpose Cream', 4]],
+    'Mango Tapioca': [['Ripe Mango Cubes', 4], ['Sweetened Condensed Milk', 4], ['All-Purpose Cream', 4]],
+    'Coffee Jelly': [['Instant Black Coffee & Jelly Mix', 3], ['Sweetened Condensed Milk', 4], ['All-Purpose Cream', 4]]
+  };
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [invRows] = await conn.query('SELECT id, name, quantity, COALESCE(is_archived, 0) AS is_archived FROM Inventory');
+    const invByKey = new Map();
+    for (const r of invRows) {
+      invByKey.set(String(r.name || '').trim().toLowerCase(), r);
+    }
+
+    for (const item of INVENTORY_ITEMS) {
+      const key = item.name.trim().toLowerCase();
+      if (invByKey.has(key)) continue;
+      const [res] = await conn.query(
+        `INSERT INTO Inventory (name, category, quantity, unit, threshold, good_level, is_perishable, expiry_date, cost_per_unit, supplier, is_archived, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NOW())`,
+        [item.name, item.category, item.quantity, item.unit, item.threshold, item.good_level, item.is_perishable, item.expiry_date, item.cost_per_unit, item.supplier]
+      );
+      invByKey.set(key, { id: res.insertId, name: item.name, quantity: item.quantity, is_archived: 0 });
+      await conn.query(
+        `INSERT INTO inventory_movements (item_type, item_id, item_name, change_qty, previous_qty, new_qty, reason, actor)
+         VALUES ('ingredient', ?, ?, ?, 0, ?, 'Initial menu inventory stock seeded', 'system')`,
+        [res.insertId, item.name, item.quantity, item.quantity]
+      );
+    }
+
+    const [dishes] = await conn.query('SELECT id, name FROM Dishes WHERE COALESCE(is_archived, 0) = 0');
+    const dishIdByName = new Map(dishes.map((d) => [String(d.name || '').trim().toLowerCase(), d.id]));
+    const [existingLinks] = await conn.query('SELECT DISTINCT dish_id FROM DishIngredients');
+    const linkedDishIds = new Set(existingLinks.map((r) => Number(r.dish_id)));
+
+    for (const [dishName, reqs] of Object.entries(DISH_INGREDIENTS)) {
+      const dishId = dishIdByName.get(dishName.trim().toLowerCase());
+      if (!dishId || linkedDishIds.has(Number(dishId))) continue;
+      for (const [ingName, qtyReq] of reqs) {
+        const inv = invByKey.get(ingName.trim().toLowerCase());
+        if (!inv || Number(inv.is_archived) === 1) continue;
+        await conn.query(
+          'INSERT INTO DishIngredients (dish_id, inventory_id, qty_required) VALUES (?, ?, ?)',
+          [dishId, inv.id, qtyReq]
+        );
+      }
+    }
+
+    await conn.query("INSERT INTO Settings (settingKey, settingValue) VALUES (?, 'done') ON CONFLICT (settingKey) DO UPDATE SET settingValue = 'done'", [SEED_KEY]);
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    console.error('seedNardsMenuInventory error:', err.message);
+  } finally {
+    conn.release();
+  }
+}
+
+async function seedNardsDishPricesAndPax() {
+  if (typeof pool.connect !== 'function') return;
+  const SEED_KEY = 'nardsDishPricesAndPax_2026_11_v1';
+  const [done] = await pool.query('SELECT settingKey FROM Settings WHERE settingKey = ? LIMIT 1', [SEED_KEY]);
+  if (done.length) return;
+
+  // Estimated 50-pax add-on prices per dish (scales proportionally for 75, 100, 125 pax).
+  const DISH_PRICES_50_PAX = {
+    'Cordon Blue': 2800,
+    'Chicken Fillet': 2200,
+    'Chicken Caldereta': 2400,
+    'Chicken Teriyaki': 2400,
+    'Chicken Pastel': 2500,
+    'Chicken Buffalo': 2400,
+    'Chicken Hamonado': 2500,
+    'Chicken Pininyahan': 2400,
+    'Chopsuey': 1800,
+    'Mix Veg': 1600,
+    'Lumpia Sariwa': 1900,
+    'Lumpiang Hubad (Sariwa)': 1800,
+    'Laing Special': 1900,
+    'Mix Veg with Butter': 1800,
+    'Pork Menudo': 2600,
+    'Pork Caldereta': 2700,
+    'Pork Teriyaki': 2600,
+    'Pork Mechado': 2700,
+    'Pork w/ Mushroom': 2600,
+    'Pork w/ Broccoli': 2600,
+    'Pork Hamonado': 2600,
+    'Pork w/ Oyster Sauce w/ Pugo': 2800,
+    'Spare Ribs w/ BBQ Sauce': 3000,
+    'Pork BBQ': 2500,
+    'Fish Fillet w/ Sweet & Sour Sauce': 2500,
+    'Pinaputok na Tilapia': 2400,
+    'Fish Fillet': 2300,
+    'Mix Seafoods w/ Butter': 3200,
+    'Buko Pandan': 1600,
+    'Mango Tapioca': 1700,
+    'Coffee Jelly': 1500
+  };
+
+  const PACKAGE_PAX = {
+    'Package A': 50,
+    'Package B': 75,
+    'Package C': 100,
+    'Package D': 125
+  };
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    for (const [pkgName, pax] of Object.entries(PACKAGE_PAX)) {
+      await conn.query(
+        'UPDATE Packages SET max_guests = ? WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))',
+        [pax, pkgName]
+      );
+    }
+    const [dishRows] = await conn.query('SELECT id, name FROM Dishes');
+    for (const d of dishRows) {
+      const price = DISH_PRICES_50_PAX[String(d.name || '').trim()];
+      if (price != null) {
+        await conn.query('UPDATE Dishes SET price = ? WHERE id = ?', [price, d.id]);
+      }
+    }
+    await conn.query(
+      "INSERT INTO Settings (settingKey, settingValue) VALUES (?, 'done') ON CONFLICT (settingKey) DO UPDATE SET settingValue = 'done'",
+      [SEED_KEY]
+    );
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    console.error('seedNardsDishPricesAndPax error:', err.message);
   } finally {
     conn.release();
   }

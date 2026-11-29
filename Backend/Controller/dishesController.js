@@ -11,10 +11,18 @@ exports.getAllDishes = async (req, res) => {
   }
 };
 
+function parseDishPrice(raw) {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.round(num * 100) / 100;
+}
+
 exports.createDish = async (req, res) => {
   try {
-    const { name, category } = req.body;
+    const { name, category, price } = req.body;
     if (!name) return res.status(400).json({ error: 'Name is required' });
+    const parsedPrice = price === undefined || price === null || String(price).trim() === '' ? 2000 : parseDishPrice(price);
+    if (parsedPrice === null) return res.status(400).json({ error: 'Enter a valid non-negative dish price.' });
     const [existing] = await pool.query(
       'SELECT id FROM Dishes WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) LIMIT 1',
       [name]
@@ -25,16 +33,16 @@ exports.createDish = async (req, res) => {
         actionType: 'dish_create',
         targetType: 'dish',
         itemName: name,
-        payload: { name, category: category || 'Main Course' },
-        summary: `Add dish "${name}" (${category || 'Main Course'})`,
+        payload: { name, category: category || 'Main Course', price: parsedPrice },
+        summary: `Add dish "${name}" (${category || 'Main Course'} · ₱${parsedPrice.toLocaleString('en-PH')} / 50 pax)`,
         user: req.user
       });
       await notify('approval', 'Dish Approval Required', `${req.user.username} requested to add dish "${name}".`, ['admin'], 'dishes');
       return res.status(202).json({ pendingApproval: true, requestId, message: 'Dish submitted for Administrator approval.' });
     }
     const [result] = await pool.query(
-      'INSERT INTO Dishes (name, category) VALUES (?, ?)',
-      [name, category || 'Main Course']
+      'INSERT INTO Dishes (name, category, price) VALUES (?, ?, ?)',
+      [name, category || 'Main Course', parsedPrice]
     );
     res.status(201).json({ message: 'Dish created', dishId: result.insertId });
   } catch (err) {
@@ -44,10 +52,13 @@ exports.createDish = async (req, res) => {
 
 exports.updateDish = async (req, res) => {
   try {
-    const { name, category } = req.body;
+    const { name, category, price } = req.body;
     if (!name) return res.status(400).json({ error: 'Name is required' });
-    const [curRows] = await pool.query('SELECT id FROM Dishes WHERE id=? LIMIT 1', [req.params.id]);
+    const [curRows] = await pool.query('SELECT id, price FROM Dishes WHERE id=? LIMIT 1', [req.params.id]);
     if (!curRows.length) return res.status(404).json({ error: 'Dish not found' });
+    const fallbackPrice = Number(curRows[0].price) >= 0 ? Number(curRows[0].price) : 2000;
+    const parsedPrice = price === undefined || price === null || String(price).trim() === '' ? fallbackPrice : parseDishPrice(price);
+    if (parsedPrice === null) return res.status(400).json({ error: 'Enter a valid non-negative dish price.' });
     const [existing] = await pool.query(
       'SELECT id FROM Dishes WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) AND id<>? LIMIT 1',
       [name, req.params.id]
@@ -59,16 +70,16 @@ exports.updateDish = async (req, res) => {
         targetType: 'dish',
         targetId: curRows[0].id,
         itemName: name,
-        payload: { name, category: category || 'Main Course' },
-        summary: `Update dish "${name}" (${category || 'Main Course'})`,
+        payload: { name, category: category || 'Main Course', price: parsedPrice },
+        summary: `Update dish "${name}" (${category || 'Main Course'} · ₱${parsedPrice.toLocaleString('en-PH')} / 50 pax)`,
         user: req.user
       });
       await notify('approval', 'Dish Approval Required', `${req.user.username} requested to update dish "${name}".`, ['admin'], 'dishes');
       return res.status(202).json({ pendingApproval: true, requestId, message: 'Dish update submitted for Administrator approval.' });
     }
     const [result] = await pool.query(
-      'UPDATE Dishes SET name=?, category=? WHERE id=?',
-      [name, category || 'Main Course', req.params.id]
+      'UPDATE Dishes SET name=?, category=?, price=? WHERE id=?',
+      [name, category || 'Main Course', parsedPrice, req.params.id]
     );
     if (!result.affectedRows) return res.status(404).json({ error: 'Dish not found' });
     res.json({ message: 'Dish updated' });

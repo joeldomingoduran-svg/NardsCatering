@@ -887,6 +887,18 @@ revealEls.forEach(el => revealObserver.observe(el));
 let customerPackages = [];
 let customerDishes = [];
 const EXTRA_MENU_RATE = 2000;
+let selectedMenuOrder = [];
+
+function getDishBasePrice(dishName) {
+  const dish = customerDishes.find(d => String(d.name || '').trim() === String(dishName || '').trim());
+  const num = dish && dish.price != null ? Number(dish.price) : EXTRA_MENU_RATE;
+  return Number.isFinite(num) && num >= 0 ? num : EXTRA_MENU_RATE;
+}
+
+function getScaledDishPrice(dishName, basePax) {
+  const pax = Number(basePax) > 0 ? Number(basePax) : 50;
+  return Math.round(getDishBasePrice(dishName) * (pax / 50));
+}
 
 function selectCustomerPackage(pkgName) {
   const sel = document.getElementById('guest-count');
@@ -913,73 +925,75 @@ async function loadPackages() {
   } else {
     const dessertsList = customerDishes.filter(d => String(d.category || '').toLowerCase() === 'dessert');
     const mainCategories = {};
+    let totalMainOptions = 0;
     customerDishes.filter(d => String(d.category || '').toLowerCase() !== 'dessert').forEach(d => {
       if (!mainCategories[d.category]) mainCategories[d.category] = [];
       mainCategories[d.category].push(d.name);
+      totalMainOptions++;
     });
 
-    grid.innerHTML = customerPackages.map((p, i) => {
+    grid.innerHTML = customerPackages.map((p) => {
       const featured = Number(p.is_popular) === 1 ? ' featured' : '';
       const limit = Math.max(0, Number(p.main_course_limit) || 0);
-
-      const assetStrip = (p.assets || []).length
-        ? `<div class="pkg-assets-strip">
-            ${(p.assets||[]).map(a=>`<div class="pkg-asset-item"><span class="pkg-asset-qty">${a.qty_required}</span><span class="pkg-asset-name">&nbsp;${escHtml(a.name)}</span></div>`).join('')}
-           </div>` : '';
+      const paxCount = Number(p.max_guests) || Number(p.min_guests) || 0;
 
       const freebieStrip = (p.freebies || []).length
         ? `<div class="pkg-freebies-strip">
             ${(p.freebies||[]).map(f=>`<span class="pkg-freebie-tag">&#10003; ${escHtml(f.name)}</span>`).join('')}
            </div>` : '';
 
-      const dessertLine = dessertsList.length
-        ? `<div style="font-size:12.5px;color:#5a4300;background:#fff7e6;border:1px solid #e6cfa3;border-radius:8px;padding:7px 10px;margin-bottom:8px"><strong>All Desserts Included:</strong> ${dessertsList.map(d => escHtml(d.name)).join(', ')}</div>`
-        : '';
+      const assetStrip = (p.assets || []).length
+        ? `<div class="pkg-assets-strip">
+            ${(p.assets||[]).map(a=>`<div class="pkg-asset-item"><span class="pkg-asset-qty">${a.qty_required}</span><span class="pkg-asset-name">&nbsp;${escHtml(a.name)}</span></div>`).join('')}
+           </div>` : '';
 
-      const summaryHtml = limit > 0
-        ? `<div class="pkg-section-label">&#127869; Choose Any ${limit} Main Courses <small style="font-weight:500">(+&#8369;2,000 per extra dish)</small></div>
-           ${dessertLine}
-           <div class="pkg-dish-grid">
-             ${Object.entries(mainCategories).map(([cat, names]) =>
-               `<div class="pkg-dish-group">
-                  <div class="pkg-dish-cat">${escHtml(cat)} (${names.length} options)</div>
-                  <div class="pkg-dish-item">${names.map(escHtml).join(', ')}</div>
-                </div>`).join('')}
-           </div>`
-        : `<div class="pkg-section-label">&#127869; All Main Courses &amp; Desserts Included</div>
-           ${dessertLine}
-           <div class="pkg-dish-grid">
-             ${Object.entries(mainCategories).map(([cat, names]) =>
-               `<div class="pkg-dish-group">
-                  <div class="pkg-dish-cat">${escHtml(cat)}</div>
-                  ${names.map(n => `<div class="pkg-dish-item">&bull; ${escHtml(n)}</div>`).join('')}
-                </div>`).join('')}
-           </div>`;
+      const catChipsHtml = `
+        <div class="pkg-cat-chips">
+          ${Object.entries(mainCategories).map(([cat, names]) => `<span class="pkg-cat-chip">${escHtml(cat)} (${names.length})</span>`).join('')}
+          ${dessertsList.length ? `<span class="pkg-cat-chip">Desserts (${dessertsList.length} included)</span>` : ''}
+        </div>`;
 
-      const paxCount = Number(p.max_guests) || Number(p.min_guests) || 0;
+      const menuDrawerHtml = (totalMainOptions || dessertsList.length) ? `
+        <details class="pkg-menu-details">
+          <summary class="pkg-menu-summary">View Included Menu Choices (${limit > 0 ? `${limit} of ${totalMainOptions} mains` : `All ${totalMainOptions} mains`} + ${dessertsList.length} desserts)</summary>
+          <div class="pkg-menu-body">
+            ${Object.entries(mainCategories).map(([cat, names]) => `
+              <div>
+                <div class="pkg-dish-cat">${escHtml(cat)}</div>
+                <div class="pkg-dish-item">${names.map(escHtml).join(', ')}</div>
+              </div>`).join('')}
+            ${dessertsList.length ? `<div><div class="pkg-dish-cat">Desserts (All Included)</div><div class="pkg-dish-item">${dessertsList.map(d => escHtml(d.name)).join(', ')}</div></div>` : ''}
+          </div>
+        </details>` : '';
+
       const isAvail = p.is_available !== false;
       const unavailTag = !isAvail
         ? `<span style="display:inline-block;margin-left:8px;padding:2px 9px;border-radius:999px;background:#fde8e8;color:#9b1c1c;font-size:11px;font-weight:700;vertical-align:middle">Not Available</span>`
         : '';
       const pickBtn = isAvail
         ? `<button type="button" class="cust-pkg-pick-btn" onclick="selectCustomerPackage('${escHtml(p.name).replace(/'/g, "\\'")}')">Select ${escHtml(p.name)} &rarr;</button>`
-        : `<span style="display:inline-block;margin-top:10px;font-size:12px;color:#9b1c1c;font-weight:600">Temporarily unavailable due to low inventory</span>`;
+        : `<span style="display:inline-block;margin-top:auto;padding-top:10px;font-size:12px;color:#9b1c1c;font-weight:600">Temporarily unavailable due to low inventory</span>`;
       return `<div class="promo-package${featured}" data-selectable="${isAvail ? '1' : '0'}">
         <div class="promo-header">
-          <span class="pax">${escHtml(p.name)}${unavailTag}</span>
+          <div>
+            <span class="pax">${escHtml(p.name)}</span>
+            ${paxCount ? `<span class="pkg-pax-pill">${paxCount} pax</span>` : ''}
+            ${unavailTag}
+          </div>
           <span class="price">&#8369;${Number(p.price).toLocaleString('en-PH')}</span>
         </div>
-        ${paxCount ? `<div class="pkg-min-guests">${paxCount} pax &middot; ${limit > 0 ? `${limit} Main Courses` : 'All Main Courses Included'}</div>` : `<div class="pkg-min-guests">${limit > 0 ? `${limit} Main Courses` : 'All Main Courses Included'}</div>`}
-        ${assetStrip}
+        <div class="pkg-min-guests">${limit > 0 ? `Choose ${limit} Main Courses + All ${dessertsList.length} Desserts Included` : `All ${totalMainOptions} Main Courses + All ${dessertsList.length} Desserts Included`}</div>
         ${freebieStrip}
+        ${assetStrip}
         <div class="pkg-divider"></div>
-        <div class="pkg-dishes-section">${summaryHtml}</div>
+        <div class="pkg-section-label">Menu Lineup</div>
+        ${catChipsHtml}
+        ${menuDrawerHtml}
         ${pickBtn}
       </div>`;
     }).join('');
   }
 
-  
   const sel = document.getElementById('guest-count');
   sel.innerHTML = '<option value="">Select a package...</option>' +
     customerPackages.map(p => {
@@ -995,14 +1009,21 @@ async function loadPackages() {
 }
 
 function getSelectedMainDishes() {
-  return Array.from(document.querySelectorAll('#customer-menu-picker input[type="checkbox"]:checked'))
-    .map(cb => cb.value);
+  const checkedSet = new Set(
+    Array.from(document.querySelectorAll('#customer-menu-picker input[type="checkbox"]:checked')).map(cb => cb.value)
+  );
+  selectedMenuOrder = selectedMenuOrder.filter(name => checkedSet.has(name));
+  checkedSet.forEach(name => {
+    if (!selectedMenuOrder.includes(name)) selectedMenuOrder.push(name);
+  });
+  return selectedMenuOrder.slice();
 }
 
 let extraMenusUnlocked = false;
 
 function renderCustomerMenuPicker() {
   extraMenusUnlocked = false;
+  selectedMenuOrder = [];
   const box = document.getElementById('customer-menu-picker');
   if (!box) return;
   const opt = packageSelect.options[packageSelect.selectedIndex];
@@ -1012,6 +1033,7 @@ function renderCustomerMenuPicker() {
     return;
   }
   const limit = Math.max(0, parseInt(opt.dataset.limit || '0', 10) || 0);
+  const basePax = parseInt(opt.dataset.max || '50', 10) || 50;
   const desserts = customerDishes.filter(d => String(d.category || '').toLowerCase() === 'dessert');
   const mainDishes = customerDishes.filter(d => String(d.category || '').toLowerCase() !== 'dessert');
   const groups = {};
@@ -1033,7 +1055,7 @@ function renderCustomerMenuPicker() {
     box.style.display = 'block';
     box.innerHTML = `
       <div class="menu-picker-head">
-        <strong>${escHtml(opt.value)} — All Main Courses &amp; Desserts Included</strong>
+        <strong>${escHtml(opt.value)} (${basePax} pax) — All Main Courses &amp; Desserts Included</strong>
         <span style="font-size:12px;font-weight:700;color:#1e6b34;background:#e6f4ea;padding:3px 10px;border-radius:999px">All ${mainDishes.length} Main Courses Included</span>
       </div>
       ${dessertHtml}
@@ -1046,8 +1068,8 @@ function renderCustomerMenuPicker() {
   box.innerHTML = `
     <div class="menu-picker-head">
       <div>
-        <strong>Select Your Preferred Main Courses (${limit} included in ${escHtml(opt.value)})</strong><br>
-        <small style="color:#65523b">Select your ${limit} included main courses. Need more than ${limit}? Click <strong>Want to add more?</strong> (+&#8369;2,000 per extra dish).</small>
+        <strong>Select Your Preferred Main Courses (${limit} included in ${escHtml(opt.value)} &middot; ${basePax} pax)</strong><br>
+        <small style="color:#65523b">Select your ${limit} included main courses. Want more? Click <strong>Want to add more?</strong> after selecting ${limit} to see per-dish add-on prices for ${basePax} pax.</small>
       </div>
       <span id="menu-picker-counter" style="font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;background:#f4e6cc;color:#76501c">0 / ${limit} selected</span>
     </div>
@@ -1056,15 +1078,19 @@ function renderCustomerMenuPicker() {
       ${Object.entries(groups).map(([cat, list]) => `
         <div class="menu-picker-cat">
           <h5>${escHtml(cat)}</h5>
-          ${list.map(d => `<label class="menu-picker-item"><input type="checkbox" value="${escHtml(d.name)}"><span>${escHtml(d.name)}</span></label>`).join('')}
+          ${list.map(d => `<label class="menu-picker-item"><span class="menu-picker-item-left"><input type="checkbox" value="${escHtml(d.name)}"><span>${escHtml(d.name)}</span></span><span class="menu-dish-price-tag" data-dish="${escHtml(d.name)}"></span></label>`).join('')}
         </div>`).join('')}
     </div>
     <div id="menu-add-more-bar" class="menu-add-more-bar" style="display:none"></div>`;
 
   box.querySelectorAll('input[type="checkbox"]').forEach(cb => {
     cb.addEventListener('change', () => {
-      const checkedCount = getSelectedMainDishes().length;
-      if (checkedCount < limit) extraMenusUnlocked = false;
+      if (cb.checked) {
+        if (!selectedMenuOrder.includes(cb.value)) selectedMenuOrder.push(cb.value);
+      } else {
+        selectedMenuOrder = selectedMenuOrder.filter(n => n !== cb.value);
+      }
+      if (selectedMenuOrder.length < limit) extraMenusUnlocked = false;
       updateMenuPickerCounter();
       updateCustomerPricing();
     });
@@ -1086,47 +1112,66 @@ function updateMenuPickerCounter() {
   if (!counterEl || !box) return;
   const opt = packageSelect.options[packageSelect.selectedIndex];
   const limit = Math.max(0, parseInt(opt?.dataset?.limit || '0', 10) || 0);
-  const chosen = getSelectedMainDishes().length;
-  const extra = limit > 0 ? Math.max(0, chosen - limit) : 0;
+  const basePax = parseInt(opt?.dataset?.max || '50', 10) || 50;
+  const ordered = getSelectedMainDishes();
+  const includedSet = new Set(ordered.slice(0, limit));
+  const extraList = limit > 0 ? ordered.slice(limit) : [];
+  const extraCost = extraList.reduce((sum, name) => sum + getScaledDishPrice(name, basePax), 0);
 
   // Lock remaining unchecked options once included allowance is filled unless unlocked.
-  const locked = limit > 0 && chosen >= limit && !extraMenusUnlocked;
+  const locked = limit > 0 && ordered.length >= limit && !extraMenusUnlocked;
   box.querySelectorAll('input[type="checkbox"]').forEach(cb => {
     const disable = locked && !cb.checked;
     cb.disabled = disable;
     const lbl = cb.closest('.menu-picker-item');
-    if (lbl) lbl.classList.toggle('is-disabled', disable);
+    if (lbl) {
+      lbl.classList.toggle('is-disabled', disable);
+      const tag = lbl.querySelector('.menu-dish-price-tag');
+      if (tag) {
+        if (!extraMenusUnlocked) {
+          tag.className = 'menu-dish-price-tag';
+          tag.textContent = '';
+        } else if (includedSet.has(cb.value)) {
+          tag.className = 'menu-dish-price-tag is-included';
+          tag.textContent = 'Included';
+        } else {
+          const scaled = getScaledDishPrice(cb.value, basePax);
+          tag.className = `menu-dish-price-tag ${cb.checked ? 'is-added' : 'is-addon'}`;
+          tag.textContent = `+₱${scaled.toLocaleString('en-PH')}`;
+        }
+      }
+    }
   });
 
   if (addMoreBar) {
-    if (limit > 0 && chosen >= limit && !extraMenusUnlocked) {
+    if (limit > 0 && ordered.length >= limit && !extraMenusUnlocked) {
       addMoreBar.style.display = 'flex';
       addMoreBar.innerHTML = `
-        <span style="font-size:12.5px;color:#5a4300">You have selected all <strong>${limit}</strong> included main courses for <strong>${escHtml(opt.value)}</strong>.</span>
-        <button type="button" class="menu-add-more-btn" onclick="unlockExtraMenus()">+ Want to add more? (+&#8369;2,000 / dish)</button>`;
+        <span style="font-size:12.5px;color:#5a4300">You have selected all <strong>${limit}</strong> included main courses for <strong>${escHtml(opt.value)}</strong> (${basePax} pax).</span>
+        <button type="button" class="menu-add-more-btn" onclick="unlockExtraMenus()">+ Want to add more?</button>`;
     } else if (limit > 0 && extraMenusUnlocked) {
       addMoreBar.style.display = 'flex';
-      addMoreBar.innerHTML = extra > 0
-        ? `<span style="font-size:12.5px;color:#92400e"><strong>Extra Menu Selection Active:</strong> +${extra} additional main course(s) &times; &#8369;2,000 = <strong>+&#8369;${(extra * EXTRA_MENU_RATE).toLocaleString('en-PH')}</strong> automatically added to your price.</span>`
-        : `<span style="font-size:12.5px;color:#1e6b34"><strong>Extra Menu Selection Unlocked:</strong> Check any additional main courses below (+&#8369;2,000 per dish).</span>`;
+      addMoreBar.innerHTML = extraList.length > 0
+        ? `<span style="font-size:12.5px;color:#92400e"><strong>Additional Menu Selected (${basePax} pax):</strong> ${extraList.map(n => `${escHtml(n)} (+&#8369;${getScaledDishPrice(n, basePax).toLocaleString('en-PH')})`).join(', ')} = <strong>+&#8369;${extraCost.toLocaleString('en-PH')}</strong></span>`
+        : `<span style="font-size:12.5px;color:#1e6b34"><strong>Additional Menu Mode Active (${basePax} pax):</strong> Dish add-on prices are now shown below. Check any extra dish to add it to your total.</span>`;
     } else {
       addMoreBar.style.display = 'none';
       addMoreBar.innerHTML = '';
     }
   }
 
-  if (extra > 0) {
+  if (extraList.length > 0) {
     counterEl.style.background = '#fff3dc';
     counterEl.style.color = '#92400e';
-    counterEl.textContent = `${chosen} / ${limit} (+${extra} extra × ₱2,000 = +₱${(extra * EXTRA_MENU_RATE).toLocaleString('en-PH')})`;
-  } else if (chosen >= limit) {
+    counterEl.textContent = `${ordered.length} / ${limit} (+${extraList.length} extra = +₱${extraCost.toLocaleString('en-PH')})`;
+  } else if (ordered.length >= limit) {
     counterEl.style.background = '#e6f4ea';
     counterEl.style.color = '#1e6b34';
-    counterEl.textContent = `${chosen} / ${limit} selected (limit reached)`;
+    counterEl.textContent = `${ordered.length} / ${limit} selected (limit reached)`;
   } else {
     counterEl.style.background = '#f4e6cc';
     counterEl.style.color = '#76501c';
-    counterEl.textContent = `${chosen} / ${limit} selected (need ${limit - chosen} more)`;
+    counterEl.textContent = `${ordered.length} / ${limit} selected (need ${limit - ordered.length} more)`;
   }
 }
 
@@ -1218,8 +1263,10 @@ function getSelectedPackageDetails() {
   const menuLimit = Math.max(0, parseInt(opt?.dataset?.limit || '0', 10) || 0);
   const addGuests = Math.max(0, parseInt(document.getElementById('additional-guests')?.value || '0', 10) || 0);
   const chosenMainDishes = getSelectedMainDishes();
-  const extraMenus = menuLimit > 0 ? Math.max(0, chosenMainDishes.length - menuLimit) : 0;
-  const extraMenuCost = extraMenus * EXTRA_MENU_RATE;
+  const extraDishNames = menuLimit > 0 ? chosenMainDishes.slice(menuLimit) : [];
+  const extraMenuItems = extraDishNames.map(name => ({ name, price: getScaledDishPrice(name, basePax || 50) }));
+  const extraMenus = extraMenuItems.length;
+  const extraMenuCost = extraMenuItems.reduce((sum, item) => sum + item.price, 0);
   const t = getTransportDetails();
   const adjustedPrice = basePrice ? basePrice + (addGuests * ADDITIONAL_GUEST_RATE) + extraMenuCost + t.transportFee : 0;
   return {
@@ -1229,6 +1276,7 @@ function getSelectedPackageDetails() {
     menuLimit,
     addGuests,
     chosenMainDishes,
+    extraMenuItems,
     extraMenus,
     extraMenuCost,
     distanceKm: t.distanceKm,
@@ -1309,7 +1357,7 @@ function updateCustomerPricing() {
   payInfoBox.style.display = 'flex';
   const notes = [`Transport \u20b1${info.transportFee.toLocaleString('en-PH')}`];
   if (info.addGuests > 0) notes.push(`${info.addGuests} extra guests \u00d7 \u20b1350`);
-  if (info.extraMenus > 0) notes.push(`${info.extraMenus} extra menu(s) \u00d7 \u20b12,000`);
+  if (info.extraMenus > 0) notes.push(`${info.extraMenus} extra dish(es) +\u20b1${info.extraMenuCost.toLocaleString('en-PH')}`);
   const extraLabel = ` (Base \u20b1${info.basePrice.toLocaleString('en-PH')} + ${notes.join(' + ')})`;
   totalPriceEl.textContent = 'Total Price: \u20b1' + info.adjustedPrice.toLocaleString('en-PH') + extraLabel;
   downPayEl.textContent    = 'Down Payment (20%): \u20b1' + Math.round(info.adjustedPrice * 0.2).toLocaleString('en-PH');
@@ -2473,7 +2521,7 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
     return;
   }
   if (pkgInfo.menuLimit > 0 && pkgInfo.chosenMainDishes.length < pkgInfo.menuLimit) {
-    await showPopup('warning', 'Menu selection incomplete', `Please select at least ${pkgInfo.menuLimit} preferred main courses for ${data.package}. Additional dishes beyond ${pkgInfo.menuLimit} add ₱2,000 each.`);
+    await showPopup('warning', 'Menu selection incomplete', `Please select at least ${pkgInfo.menuLimit} preferred main courses for ${data.package}. Use "Want to add more?" after selecting ${pkgInfo.menuLimit} if you need extra dishes.`);
     document.getElementById('customer-menu-picker')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     resetBtn();
     return;
@@ -2495,7 +2543,7 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
   const amountToPay = paymentOption === 'down' ? Math.round(pkgPrice * 0.2) : pkgPrice;
   const menuSummaryLine = finalPkgInfo.menuLimit === 0
     ? 'All Main Courses & All Desserts Included'
-    : `${finalPkgInfo.chosenMainDishes.join(', ')} + All Desserts${finalPkgInfo.extraMenus > 0 ? ` (+${finalPkgInfo.extraMenus} extra × ₱2,000)` : ''}`;
+    : `${finalPkgInfo.chosenMainDishes.join(', ')} + All Desserts${finalPkgInfo.extraMenus > 0 ? ` (+${finalPkgInfo.extraMenus} extra menu = +₱${finalPkgInfo.extraMenuCost.toLocaleString('en-PH')})` : ''}`;
   const transportConfirmNote = finalPkgInfo.excessKm > 0
     ? `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm} km from Cainta — \u20b1500 base + ${finalPkgInfo.excessKm} km \u00d7 \u20b140)`
     : `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm > 0 ? finalPkgInfo.distanceKm + ' km from Cainta — ' : ''}within 30 km Cainta base)`;

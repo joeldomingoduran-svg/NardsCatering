@@ -478,9 +478,9 @@ exports.reviewApproval = async (req, res) => {
         if (reqRow.action_type === 'dish_create') {
           const [dupe] = await conn.query('SELECT id FROM Dishes WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) LIMIT 1', [payload.name]);
           if (dupe.length) { await conn.rollback(); return res.status(409).json({ error: 'A dish with this name already exists.' }); }
-          await conn.query('INSERT INTO Dishes (name, category) VALUES (?, ?)', [payload.name, payload.category || 'Main Course']);
+          await conn.query('INSERT INTO Dishes (name, category, price) VALUES (?, ?, ?)', [payload.name, payload.category || 'Main Course', Number(payload.price) >= 0 ? Number(payload.price) : 2000]);
         } else if (reqRow.action_type === 'dish_update') {
-          await conn.query('UPDATE Dishes SET name=?, category=? WHERE id=?', [payload.name, payload.category || 'Main Course', reqRow.target_id]);
+          await conn.query('UPDATE Dishes SET name=?, category=?, price=? WHERE id=?', [payload.name, payload.category || 'Main Course', Number(payload.price) >= 0 ? Number(payload.price) : 2000, reqRow.target_id]);
         } else if (reqRow.action_type === 'dish_archive' || reqRow.action_type === 'dish_restore') {
           await conn.query('UPDATE Dishes SET is_archived=? WHERE id=?', [reqRow.action_type === 'dish_archive' ? 1 : 0, reqRow.target_id]);
         } else if (reqRow.action_type === 'dish_ingredients') {

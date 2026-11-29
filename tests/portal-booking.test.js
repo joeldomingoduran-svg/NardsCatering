@@ -378,3 +378,40 @@ test('transport fee charges P500 up to 30 km from Cainta plus P40 per exceeding 
   assert.equal(existing.transportFee, 1900);
   assert.equal(existing.amount, 26900);
 });
+
+test('per-dish additional menu prices scale by package pax and update dishes controller', async () => {
+  const dishQueries = [];
+  const dishesCtrlModule = { exports: {} };
+  vm.runInNewContext(read('Backend/Controller/dishesController.js'), {
+    module: dishesCtrlModule,
+    exports: dishesCtrlModule.exports,
+    require(name) {
+      if (name === '../Model/db') {
+        return {
+          async query(sql, values) {
+            dishQueries.push({ sql, values });
+            if (sql.includes('SELECT id, price FROM Dishes')) return [[{ id: 5, price: 2500 }]];
+            if (sql.includes('SELECT id FROM Dishes')) return [[]];
+            if (sql.includes('UPDATE Dishes')) return [{ affectedRows: 1 }];
+            return [{ insertId: 99 }];
+          }
+        };
+      }
+      if (name === '../Model/notifications') return { notify: async () => {} };
+      if (name === '../Model/stockMovements') return { createApprovalRequest: async () => 12 };
+      throw new Error(`Unexpected dependency ${name}`);
+    }
+  });
+  function resObj() {
+    return { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; } };
+  }
+  const adminRes = resObj();
+  await dishesCtrlModule.exports.updateDish({ params: { id: 5 }, body: { name: 'Pork Menudo', category: 'Pork', price: 2900 }, user: { role: 'admin', username: 'Admin' } }, adminRes);
+  assert.equal(adminRes.statusCode, 200);
+  assert.equal(dishQueries.at(-1).values[2], 2900);
+
+  const mgrRes = resObj();
+  await dishesCtrlModule.exports.updateDish({ params: { id: 5 }, body: { name: 'Pork Menudo', category: 'Pork', price: 3100 }, user: { role: 'manager', username: 'Mgr' } }, mgrRes);
+  assert.equal(mgrRes.statusCode, 202);
+  assert.equal(mgrRes.body.pendingApproval, true);
+});
