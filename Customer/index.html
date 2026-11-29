@@ -629,11 +629,13 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
 
           <div id="cust-fare-summary" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;padding:10px 14px;border-radius:10px;background:#f8f3e8;border:1px solid #e2d2b4;font-size:13px;color:#3d2d17">
             <div id="cust-fare-distance" style="color:#5a4a33">Select a venue above or click on the map to auto-calculate delivery fee.</div>
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-left:auto">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto">
               <div id="cust-fare-fee" style="font-weight:700;font-size:14.5px;color:#1e6b34">Van Fee: &#8369;500</div>
-              <a id="cust-fare-gmaps-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;padding:4px 10px;border-radius:7px;background:#3A2D1A;color:#fff;font-size:12px;font-weight:600;text-decoration:none">Google Maps &#8599;</a>
+              <a id="cust-fare-gmaps-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;padding:5px 11px;border-radius:7px;background:#3A2D1A;color:#fff;font-size:12px;font-weight:600;text-decoration:none">Google Maps &#8599;</a>
+              <button type="button" id="cust-confirm-venue-btn" onclick="confirmVenueAddress()" style="padding:7px 14px;border-radius:8px;border:1px solid #1e6b34;background:#1e6b34;color:#fff;font-size:12.5px;font-weight:700;cursor:pointer">&#10003; Confirm Venue Address</button>
             </div>
           </div>
+          <div id="cust-venue-confirmed-bar" style="display:none;margin-top:8px;padding:8px 12px;border-radius:8px;background:#ecfdf3;border:1px solid #86efac;color:#166534;font-size:12.5px;font-weight:600"></div>
           <small id="transport-preview" style="display:block;margin-top:5px;font-size:11.5px;color:#786448">Rate: &#8369;500 within 20 km &middot; +&#8369;25/km beyond (auto-calculated nationwide).</small>
           <input type="hidden" id="distance-km" name="distanceKm" value="0">
         </div>
@@ -1737,6 +1739,7 @@ async function applyPinnedVenueCoords(lat, lng, options = {}) {
   const numLat = Number(lat);
   const numLng = Number(lng);
   if (!Number.isFinite(numLat) || !Number.isFinite(numLng)) return;
+  resetVenueConfirmationState();
   window._custVenueLat = Number(numLat.toFixed(6));
   window._custVenueLng = Number(numLng.toFixed(6));
 
@@ -1814,9 +1817,71 @@ function useMyCurrentLocationPin() {
   );
 }
 
+function resetVenueConfirmationState() {
+  window._custVenueConfirmed = false;
+  const cBtn = document.getElementById('cust-confirm-venue-btn');
+  const cBar = document.getElementById('cust-venue-confirmed-bar');
+  if (cBtn) {
+    cBtn.textContent = '\u2713 Confirm Venue Address';
+    cBtn.style.background = '#1e6b34';
+    cBtn.style.borderColor = '#1e6b34';
+  }
+  if (cBar) {
+    cBar.style.display = 'none';
+    cBar.textContent = '';
+  }
+}
+
+async function confirmVenueAddress() {
+  const addrInput = document.getElementById('address');
+  const msg = document.getElementById('address-msg');
+  const cBtn = document.getElementById('cust-confirm-venue-btn');
+  const cBar = document.getElementById('cust-venue-confirmed-bar');
+  const raw = String(addrInput?.value || '').trim();
+  if (!raw) {
+    if (msg) {
+      msg.textContent = 'Please type or pin your event venue address first.';
+      msg.style.display = 'block';
+    }
+    addrInput?.focus();
+    return false;
+  }
+  if (cBtn) {
+    cBtn.disabled = true;
+    cBtn.textContent = 'Checking Venue...';
+  }
+  let valid = false;
+  try {
+    if (window._custVenueLat === null || window._custVenueLng === null) {
+      await searchPinLocation();
+    }
+    valid = await checkAddress();
+  } finally {
+    if (cBtn) cBtn.disabled = false;
+  }
+  const confirmedAddr = String(addrInput?.value || '').trim();
+  if (!valid || !confirmedAddr) {
+    resetVenueConfirmationState();
+    return false;
+  }
+  window._custVenueConfirmed = true;
+  const t = getTransportDetails();
+  if (cBtn) {
+    cBtn.textContent = '\u2713 Venue Confirmed';
+    cBtn.style.background = '#15803d';
+    cBtn.style.borderColor = '#15803d';
+  }
+  if (cBar) {
+    cBar.innerHTML = `&#10003; Venue Confirmed: <strong>${escHtml(confirmedAddr)}</strong> &middot; ${t.distanceKm} km &middot; Van Fee: &#8369;${t.transportFee.toLocaleString('en-PH')}`;
+    cBar.style.display = 'block';
+  }
+  return true;
+}
+
 function resetVenueMapPin() {
   window._custVenueLat = null;
   window._custVenueLng = null;
+  resetVenueConfirmationState();
   if (custPinMap) {
     if (custVenueMarker) { custPinMap.removeLayer(custVenueMarker); custVenueMarker = null; }
     if (custRouteLine) { custPinMap.removeLayer(custRouteLine); custRouteLine = null; }
@@ -1942,6 +2007,7 @@ document.getElementById('address').addEventListener('input', (e) => {
   window._custManualDistance = false;
   window._custVenueLat = null;
   window._custVenueLng = null;
+  resetVenueConfirmationState();
 
   const q = String(addrInput.value || '').trim();
   const sugBox = document.getElementById('cust-map-suggestions');
@@ -3083,6 +3149,12 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
   }
   if (!(await checkAddress())) {
     await showPopup('error', 'Invalid venue address', document.getElementById('address-msg').textContent || 'Please enter a valid address in the Philippines.');
+    resetBtn();
+    return;
+  }
+  if (!window._custVenueConfirmed) {
+    document.getElementById('cust-venue-pin-panel')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    await showPopup('warning', 'Confirm venue address', 'Please click "Confirm Venue Address" below the venue map to confirm your drop-off location and delivery fee before submitting.');
     resetBtn();
     return;
   }

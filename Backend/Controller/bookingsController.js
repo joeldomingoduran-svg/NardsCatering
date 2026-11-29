@@ -256,7 +256,33 @@ exports.getAllBookings = async (req, res) => {
     } catch (teamErr) {
       // Assignments table may be absent in stripped unit-test mocks.
     }
-    res.json(rows.map((r) => ({ ...r, assignedEmployees: teamByBooking.get(r.id) || [] })));
+    const deployedByBooking = new Map();
+    try {
+      const [depRows] = await pool.query(
+        `SELECT bda.booking_id, bda.asset_id, bda.asset_name AS name, COALESCE(ca.unit, bda.unit) AS unit,
+                COALESCE(ca.quantity, 0) AS current_stock, COALESCE(ca.retail_price, 0) AS retail_price,
+                bda.qty_deployed, bda.qty_returned, bda.qty_damaged
+         FROM booking_deployed_assets bda
+         LEFT JOIN CateringAssets ca ON ca.id = bda.asset_id
+         ORDER BY bda.id ASC`
+      );
+      depRows.forEach((d) => {
+        if (!deployedByBooking.has(d.booking_id)) deployedByBooking.set(d.booking_id, []);
+        deployedByBooking.get(d.booking_id).push({
+          asset_id: d.asset_id,
+          name: d.name,
+          unit: d.unit || 'pcs',
+          current_stock: Math.trunc(Number(d.current_stock) || 0),
+          retail_price: Number(d.retail_price) || 0,
+          qty_deployed: Math.trunc(Number(d.qty_deployed) || 0),
+          qty_returned: Math.trunc(Number(d.qty_returned) || 0),
+          qty_damaged: Math.trunc(Number(d.qty_damaged) || 0)
+        });
+      });
+    } catch (depErr) {
+      // Deployed assets table may be absent in stripped unit-test mocks.
+    }
+    res.json(rows.map((r) => ({ ...r, assignedEmployees: teamByBooking.get(r.id) || [], deployedAssets: deployedByBooking.get(r.id) || [] })));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -264,6 +290,9 @@ exports.getAllBookings = async (req, res) => {
 
 exports.createBooking = async (req, res) => {
   try {
+    if (req.internalBooking && req.user?.role === 'admin') {
+      return res.status(403).json({ error: 'Administrator accounts can only review, accept, complete, or decline bookings.' });
+    }
     const { clientName, address, eventType, package: eventPackage, eventDate, eventTime, phone, email, guests, additionalGuests, customPax, selectedMenus, selectedDesserts, notes, paymentOption, gcashRef, additionalRequest, additionalCost, distanceKm } = req.body;
     if (!clientName || !address || !eventType || !eventPackage || !eventDate || !phone) {
       return res.status(400).json({ error: "All fields are required" });
@@ -832,6 +861,7 @@ exports.getBookingAssets = async (req, res) => {
       const [deployedRows] = await pool.query(
         `SELECT bda.asset_id, bda.asset_name AS name, COALESCE(ca.unit, bda.unit) AS unit,
                 COALESCE(ca.quantity, 0) AS current_stock, COALESCE(ca.damaged_qty, 0) AS damaged_qty,
+                COALESCE(ca.retail_price, 0) AS retail_price,
                 bda.qty_deployed AS qty_required, bda.qty_returned, bda.qty_damaged
          FROM booking_deployed_assets bda
          LEFT JOIN CateringAssets ca ON ca.id = bda.asset_id
@@ -846,11 +876,12 @@ exports.getBookingAssets = async (req, res) => {
       if (pkgRows.length) {
         const [aRows] = await pool.query(
           `SELECT pa.asset_id, a.name, a.unit, a.quantity AS current_stock, COALESCE(a.damaged_qty, 0) AS damaged_qty,
+                  COALESCE(a.retail_price, 0) AS retail_price,
                   CAST(SUM(pa.qty_required) AS SIGNED) AS qty_required
            FROM PackageAssets pa
            JOIN CateringAssets a ON a.id = pa.asset_id
            WHERE pa.package_id = ?
-           GROUP BY pa.asset_id, a.name, a.unit, a.quantity, a.damaged_qty`,
+           GROUP BY pa.asset_id, a.name, a.unit, a.quantity, a.damaged_qty, a.retail_price`,
           [pkgRows[0].id]
         );
         assets = aRows;
@@ -897,6 +928,7 @@ exports.updateBookingStatus = async (req, res) => {
     const isTransitionToCompleted = status === 'completed' && booking.status !== 'completed';
     let stockShortages = [];
     let returnedAssetsSummary = [];
+    let deployedAssetsSummary = [];
 
     const damageFeeAmount = Math.max(0, Math.round((Number(req.body.damageFee) || 0) * 100) / 100);
     const damageFeePaid = Boolean(req.body.damageFeePaid);
@@ -950,6 +982,13 @@ exports.updateBookingStatus = async (req, res) => {
             stockShortages.push({ itemType: 'asset', ingredient: assetRow.name, required: deployQty, available: prev, deficit: deployQty - prev });
           }
           await conn.query('UPDATE CateringAssets SET quantity = ? WHERE id = ?', [newQty, assetRow.id]);
+          deployedAssetsSummary.push({
+            asset_id: assetRow.id,
+            name: assetRow.name,
+            unit: assetRow.unit || 'pcs',
+            qty_deployed: deployQty,
+            current_stock: newQty
+          });
           try {
             await conn.query(
               `INSERT INTO booking_deployed_assets (booking_id, asset_id, asset_name, unit, qty_deployed, qty_returned, qty_damaged)
@@ -1110,6 +1149,7 @@ exports.updateBookingStatus = async (req, res) => {
       inventoryDeducted: isTransitionToConfirmed,
       stockRestored: isConfirmedCancelled,
       stockShortages,
+      deployedAssets: deployedAssetsSummary,
       returnedAssetsSummary,
       damageFeeAmount,
       damageFeePaid,
@@ -1125,6 +1165,9 @@ exports.updateBookingStatus = async (req, res) => {
 
 exports.updateBooking = async (req, res) => {
   try {
+    if (req.user?.role === 'admin') {
+      return res.status(403).json({ error: 'Administrator accounts can only accept, complete, or decline bookings and cannot edit booking details.' });
+    }
     const { clientName, address, eventType, package: eventPackage, eventDate, eventTime, phone, email, guests, additionalGuests, notes, additionalRequest, additionalCost, distanceKm } = req.body;
     if (!clientName || !address || !eventType || !eventPackage || !eventDate || !phone) {
       return res.status(400).json({ error: "All fields are required" });
@@ -1201,6 +1244,9 @@ exports.getEventTypes = async (req, res) => {
 };
 exports.deleteBooking = async (req, res) => {
   try {
+    if (req.user?.role === 'admin') {
+      return res.status(403).json({ error: 'Administrator accounts can only accept, complete, or decline bookings and cannot delete bookings.' });
+    }
     const [result] = await pool.query("DELETE FROM Bookings WHERE id = ?", [req.params.id]);
     if (result.affectedRows === 0) return res.status(404).json({ error: "Booking not found" });
     res.json({ message: "Booking deleted" });

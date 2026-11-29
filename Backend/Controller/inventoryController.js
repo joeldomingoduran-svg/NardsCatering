@@ -380,9 +380,10 @@ exports.reviewApproval = async (req, res) => {
         }
       } else if (reqRow.target_type === 'asset') {
         if (reqRow.action_type === 'asset_create') {
+          const retailPrice = Math.max(0, Math.round((Number(payload.retail_price ?? payload.retailPrice) || 0) * 100) / 100);
           const [ins] = await conn.query(
-            'INSERT INTO CateringAssets (name, quantity, unit, damaged_qty, damage_notes) VALUES (?, ?, ?, ?, ?)',
-            [payload.name, Number(payload.quantity) || 0, payload.unit || 'pcs', Number(payload.damaged_qty) || 0, payload.damage_notes || null]
+            'INSERT INTO CateringAssets (name, quantity, unit, retail_price, damaged_qty, damage_notes) VALUES (?, ?, ?, ?, ?, ?)',
+            [payload.name, Number(payload.quantity) || 0, payload.unit || 'pcs', retailPrice, Number(payload.damaged_qty) || 0, payload.damage_notes || null]
           );
           await recordMovement(conn, {
             itemType: 'asset', itemId: ins.insertId, itemName: payload.name,
@@ -390,11 +391,14 @@ exports.reviewApproval = async (req, res) => {
             reason: 'Initial asset stock added (Admin approved)', actor: actorLabel
           });
         } else if (reqRow.action_type === 'asset_update') {
-          const [cur] = await conn.query('SELECT quantity FROM CateringAssets WHERE id=? LIMIT 1', [reqRow.target_id]);
+          const [cur] = await conn.query('SELECT quantity, COALESCE(retail_price, 0) AS retail_price FROM CateringAssets WHERE id=? LIMIT 1', [reqRow.target_id]);
           if (!cur.length) { await conn.rollback(); return res.status(404).json({ error: 'Target asset no longer exists.' }); }
           const prevQty = Math.trunc(Number(cur[0].quantity) || 0);
           const newQty = Math.trunc(Number(payload.quantity) || 0);
-          await conn.query('UPDATE CateringAssets SET name=?, quantity=?, unit=? WHERE id=?', [payload.name, newQty, payload.unit || 'pcs', reqRow.target_id]);
+          const retailPrice = payload.retail_price !== undefined || payload.retailPrice !== undefined
+            ? Math.max(0, Math.round((Number(payload.retail_price ?? payload.retailPrice) || 0) * 100) / 100)
+            : Number(cur[0].retail_price) || 0;
+          await conn.query('UPDATE CateringAssets SET name=?, quantity=?, unit=?, retail_price=? WHERE id=?', [payload.name, newQty, payload.unit || 'pcs', retailPrice, reqRow.target_id]);
           if (newQty !== prevQty) {
             await recordMovement(conn, {
               itemType: 'asset', itemId: reqRow.target_id, itemName: payload.name,

@@ -125,9 +125,10 @@
           '<div style="background:#faf6ed;padding:8px 10px;font-size:11.5px;font-weight:700;color:#5a4626;text-transform:uppercase;letter-spacing:.5px">Enter Catering Asset Quantities to Deploy for This Event</div>' +
           assets.map(function (a) {
             const avail = Math.max(0, Math.trunc(Number(a.quantity) || 0));
+            const retail = Math.max(0, Number(a.retail_price) || 0);
             const suggested = Math.min(avail, pkgDefaults.get(Number(a.id)) || 0);
             return '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-top:1px solid #f2eadb;font-size:13px">' +
-              '<div><strong>' + esc(a.name) + '</strong><div style="font-size:11px;color:#706454">' + avail + ' ' + esc(a.unit || 'pcs') + ' available in inventory</div></div>' +
+              '<div><strong>' + esc(a.name) + '</strong><div style="font-size:11px;color:#706454">' + avail + ' ' + esc(a.unit || 'pcs') + ' available in inventory' + (retail > 0 ? ' &middot; Retail: ' + esc(money(retail)) + '/' + esc(a.unit || 'pc') : '') + '</div></div>' +
               '<div style="display:flex;align-items:center;gap:6px"><label style="font-size:11px;color:#666;margin:0">Deploy:</label>' +
               '<input type="number" class="swal-deploy-asset-qty" data-asset-id="' + esc(a.id) + '" data-avail="' + avail + '" data-name="' + esc(a.name) + '" min="0" max="' + avail + '" value="' + suggested + '" style="width:78px;padding:5px 8px;border:1px solid #d5cfc6;border-radius:6px;text-align:center"></div>' +
             '</div>';
@@ -209,14 +210,19 @@
 
     const assetRowsHtml = dispatchedAssets.length
       ? '<div style="margin:8px 0 12px;border:1px solid #e6dcc8;border-radius:8px;max-height:240px;overflow-y:auto">' +
-          '<div style="background:#faf6ed;padding:8px 10px;font-size:11.5px;font-weight:700;color:#5a4626;text-transform:uppercase;letter-spacing:.5px">Deployed Assets Check — Verify Return &amp; Damages</div>' +
+          '<div style="background:#faf6ed;padding:8px 10px;font-size:11.5px;font-weight:700;color:#5a4626;text-transform:uppercase;letter-spacing:.5px">Deployed Assets Check &mdash; Verify Return &amp; Damages</div>' +
           dispatchedAssets.map(function (a, i) {
             const req = Math.max(0, Math.trunc(Number(a.qty_required) || 0));
+            const assetLookup = Array.isArray(window.assetsList)
+              ? window.assetsList.find(function (x) { return Number(x.id) === Number(a.asset_id); })
+              : null;
+            const retailPrice = Math.max(0, Number(a.retail_price != null ? a.retail_price : (assetLookup && assetLookup.retail_price)) || 0);
+            const unitLabel = a.unit || (assetLookup && assetLookup.unit) || 'pcs';
             return '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-top:1px solid #f2eadb;font-size:13px">' +
-              '<div><strong>' + esc(a.name) + '</strong> <small style="color:#776c5d">(' + req + ' ' + esc(a.unit || 'pcs') + ' deployed)</small>' +
+              '<div><strong>' + esc(a.name) + '</strong> <small style="color:#776c5d">(' + req + ' ' + esc(unitLabel) + ' deployed' + (retailPrice > 0 ? ' &middot; ' + esc(money(retailPrice)) + '/' + esc(unitLabel) : '') + ')</small>' +
               '<div class="dmg-preview-line" data-idx="' + i + '" style="font-size:11px;color:#1e6b34">Complete: all ' + req + ' return to inventory</div></div>' +
               '<div style="display:flex;align-items:center;gap:6px"><label style="font-size:11px;color:#666;margin:0">Damaged:</label>' +
-              '<input type="number" class="swal-dmg-asset-qty" data-asset-id="' + esc(a.asset_id) + '" data-req="' + req + '" data-unit="' + esc(a.unit || 'pcs') + '" data-idx="' + i + '" min="0" max="' + req + '" value="0" style="width:72px;padding:5px 8px;border:1px solid #d5cfc6;border-radius:6px;text-align:center"></div>' +
+              '<input type="number" class="swal-dmg-asset-qty" data-asset-id="' + esc(a.asset_id) + '" data-req="' + req + '" data-unit="' + esc(unitLabel) + '" data-retail="' + retailPrice + '" data-name="' + esc(a.name) + '" data-idx="' + i + '" min="0" max="' + req + '" value="0" style="width:72px;padding:5px 8px;border:1px solid #d5cfc6;border-radius:6px;text-align:center"></div>' +
             '</div>';
           }).join('') +
         '</div>'
@@ -224,21 +230,22 @@
 
     const result = await window.Swal.fire({
       title: 'Complete Booking & Asset Return Check',
-      width: 570,
+      width: 590,
       html:
         '<div style="text-align:left">' +
           '<p style="font-size:13px;color:#555;margin:0 0 10px"><strong>' + esc(booking.client) + '</strong> &mdash; ' + esc(booking.event) + ' (' + esc(booking.package || 'No package') + ')</p>' +
           completeCheckHtml +
           assetRowsHtml +
-          '<div style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end;margin-bottom:10px">' +
+          '<div style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:start;margin-bottom:10px">' +
             '<div><label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Damage / Conflict Fee (&#8369;)</label>' +
-            '<input id="swal-comp-fee" type="number" min="0" step="0.01" value="0" style="width:100%;padding:8px 10px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box"></div>' +
-            '<label style="display:flex;align-items:center;gap:6px;padding:8px 10px;background:#faf6ed;border:1px solid #e6dcc8;border-radius:8px;font-size:12.5px;font-weight:600;cursor:pointer;margin:0">' +
+            '<input id="swal-comp-fee" type="number" min="0" step="0.01" value="0" style="width:100%;padding:8px 10px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box">' +
+            '<small id="swal-comp-fee-breakdown" style="display:block;font-size:11px;color:#706454;margin-top:4px"></small></div>' +
+            '<label style="display:flex;align-items:center;gap:6px;padding:8px 10px;margin-top:20px;background:#faf6ed;border:1px solid #e6dcc8;border-radius:8px;font-size:12.5px;font-weight:600;cursor:pointer">' +
             '<input id="swal-comp-paid" type="checkbox" checked> Paid by Client</label>' +
           '</div>' +
           '<label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Asset Return / Damage Notes (optional)</label>' +
-          '<textarea id="swal-comp-notes" rows="2" maxlength="500" placeholder="e.g. All assets complete or 5 tables damaged — client settled fee" style="width:100%;padding:8px 10px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box"></textarea>' +
-          '<p style="font-size:11.5px;color:#706454;margin:8px 0 0">Damaged quantities stay out of usable inventory and appear in Damaged Assets. Paid fees are added directly to Sales Monitoring.</p>' +
+          '<textarea id="swal-comp-notes" rows="2" maxlength="500" placeholder="e.g. All assets complete or 4 chairs damaged — auto-computed damage fee" style="width:100%;padding:8px 10px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box"></textarea>' +
+          '<p style="font-size:11.5px;color:#706454;margin:8px 0 0">Damaged quantities stay out of usable inventory and appear in Damaged Assets. Auto-calculated fees are added to Sales Monitoring when paid.</p>' +
         '</div>',
       showCancelButton: true,
       confirmButtonText: 'Complete Booking',
@@ -247,15 +254,38 @@
       didOpen: function () {
         const completeCb = document.getElementById('swal-assets-complete');
         const statusTag = document.getElementById('swal-assets-status-tag');
-        function refreshCompleteIndicator() {
+        const feeInp = document.getElementById('swal-comp-fee');
+        const breakdownEl = document.getElementById('swal-comp-fee-breakdown');
+        function refreshCompleteIndicator(syncFee) {
           let totalDmg = 0;
+          let autoTotalFee = 0;
+          const parts = [];
           document.querySelectorAll('.swal-dmg-asset-qty').forEach(function (inp) {
-            totalDmg += Math.max(0, Math.trunc(Number(inp.value) || 0));
+            const req = Number(inp.dataset.req) || 0;
+            const dmg = Math.min(req, Math.max(0, Math.trunc(Number(inp.value) || 0)));
+            const rp = Math.max(0, Number(inp.dataset.retail) || 0);
+            totalDmg += dmg;
+            if (dmg > 0) {
+              const lineAmt = Math.round(dmg * rp * 100) / 100;
+              autoTotalFee += lineAmt;
+              if (rp > 0) parts.push(dmg + ' &times; ' + esc(inp.dataset.name || 'Asset') + ' (' + esc(money(rp)) + ') = ' + esc(money(lineAmt)));
+            }
           });
+          autoTotalFee = Math.round(autoTotalFee * 100) / 100;
+          if (syncFee && feeInp) {
+            feeInp.value = String(autoTotalFee);
+          }
+          if (breakdownEl) {
+            breakdownEl.innerHTML = parts.length
+              ? '<strong>Auto-calculated:</strong> ' + parts.join(' + ')
+              : '';
+          }
           if (completeCb) completeCb.checked = totalDmg === 0;
           if (statusTag) {
             statusTag.style.color = totalDmg === 0 ? '#155e34' : '#9b1c1c';
-            statusTag.textContent = totalDmg === 0 ? 'Complete — Full Return' : (totalDmg + ' Damaged Item(s)');
+            statusTag.textContent = totalDmg === 0
+              ? 'Complete — Full Return'
+              : (totalDmg + ' Damaged Item(s)' + (autoTotalFee > 0 ? ' · ' + money(autoTotalFee) : ''));
           }
         }
         if (completeCb) {
@@ -265,8 +295,8 @@
                 inp.value = '0';
                 inp.dispatchEvent(new Event('input'));
               });
-              const feeInp = document.getElementById('swal-comp-fee');
               if (feeInp) feeInp.value = '0';
+              if (breakdownEl) breakdownEl.innerHTML = '';
             }
           });
         }
@@ -274,15 +304,16 @@
           inp.addEventListener('input', function () {
             const req = Number(inp.dataset.req) || 0;
             const dmg = Math.min(req, Math.max(0, Math.trunc(Number(inp.value) || 0)));
+            const rp = Math.max(0, Number(inp.dataset.retail) || 0);
             const ret = Math.max(0, req - dmg);
             const prev = document.querySelector('.dmg-preview-line[data-idx="' + inp.dataset.idx + '"]');
             if (prev) {
               prev.style.color = dmg > 0 ? '#9b1c1c' : '#1e6b34';
               prev.textContent = dmg > 0
-                ? (ret + ' return complete · ' + dmg + ' damaged (excluded from stock)')
+                ? (ret + ' return complete · ' + dmg + ' damaged' + (rp > 0 ? ' (' + money(dmg * rp) + ')' : '') + ' — excluded from usable stock')
                 : ('Complete: all ' + req + ' return to inventory');
             }
-            refreshCompleteIndicator();
+            refreshCompleteIndicator(true);
           });
         });
       },
@@ -1305,18 +1336,20 @@
           const dmgBadge = Number(a.damaged_qty) > 0
             ? '<span class="badge badge-danger">' + Number(a.damaged_qty) + ' damaged</span>'
             : '<span style="color:var(--text-muted)">0</span>';
+          const retail = Math.max(0, Number(a.retail_price) || 0);
           return '<tr>' +
             '<td><strong>' + esc(a.name) + '</strong></td>' +
             '<td><strong>' + esc(a.quantity) + '</strong></td>' +
             '<td>' + dmgBadge + '</td>' +
             '<td>' + esc(a.unit || 'pcs') + '</td>' +
+            '<td><strong>' + esc(money(retail)) + '</strong></td>' +
             '<td><div class="ops-actions">' +
               '<button class="btn btn-outline btn-sm" onclick="openAssetModal(' + a.id + ')">Edit</button>' +
               (Number(a.quantity) > 0 ? '<button class="btn btn-outline btn-sm" style="color:#b42318;border-color:#f3c6c3" onclick="openDamageAssetModal(' + a.id + ')">Report Damage</button>' : '') +
               '<button class="btn btn-danger btn-sm" onclick="deleteAsset(' + a.id + ')">Archive</button>' +
             '</div></td>' +
           '</tr>';
-        }).join('') : '<tr><td colspan="5"><div class="empty-state"><div class="empty-icon">&#129681;</div><p>No assets yet. Add your first catering asset.</p></div></td></tr>';
+        }).join('') : '<tr><td colspan="6"><div class="empty-state"><div class="empty-icon">&#129681;</div><p>No assets yet. Add your first catering asset.</p></div></td></tr>';
       }
 
       const archBody = document.getElementById('assets-archive-tbody');
@@ -1466,6 +1499,46 @@
         const res = origShow.apply(this, arguments);
         const grid = document.querySelector('#confirm-box-content .confirm-grid');
         if (grid && booking) {
+          const renderDeployedAssetsPanel = function (depList) {
+            if (!Array.isArray(depList) || !depList.length) return;
+            const prev = grid.querySelector('[data-op="deployed-assets"]');
+            if (prev) prev.remove();
+            const liveAssets = Array.isArray(window.assetsList) ? window.assetsList : [];
+            const rowsHtml = depList.map(function (d) {
+              const live = liveAssets.find(function (a) { return Number(a.id) === Number(d.asset_id); });
+              const stockNow = live ? Number(live.quantity) : (d.current_stock != null ? Number(d.current_stock) : 0);
+              const retail = Number(d.retail_price != null ? d.retail_price : (live && live.retail_price)) || 0;
+              const deployed = Number(d.qty_deployed ?? d.qty_required) || 0;
+              const extraCompleted = String(booking.status || '').toLowerCase() === 'completed'
+                ? ' &middot; Returned: ' + (Number(d.qty_returned) || 0) + (Number(d.qty_damaged) > 0 ? ' &middot; <strong style="color:#9b1c1c">Damaged: ' + Number(d.qty_damaged) + (retail > 0 ? ' (' + esc(money(Number(d.qty_damaged) * retail)) + ')' : '') + '</strong>' : '')
+                : '';
+              return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0;border-bottom:1px dashed #e6dcc8;font-size:12.5px">' +
+                '<div><strong>' + esc(d.name) + '</strong> &mdash; Deployed: <strong>' + deployed + '</strong> ' + esc(d.unit || 'pcs') + extraCompleted + '</div>' +
+                '<div style="white-space:nowrap;font-size:12px"><span class="badge ' + (stockNow > 0 ? 'badge-success' : 'badge-warning') + '">Stock Left: ' + stockNow + ' ' + esc(d.unit || 'pcs') + '</span>' + (retail > 0 ? ' <span style="color:#706454">(' + esc(money(retail)) + ')</span>' : '') + '</div>' +
+              '</div>';
+            }).join('');
+            const div = document.createElement('div');
+            div.className = 'confirm-field';
+            div.dataset.op = 'deployed-assets';
+            div.style.gridColumn = '1/-1';
+            div.innerHTML = '<label>Deployed Catering Assets &amp; Remaining Inventory Stocks</label><div style="margin-top:4px;padding:8px 10px;border-radius:8px;background:#faf6ed;border:1px solid #e6dcc8">' + rowsHtml + '</div>';
+            grid.appendChild(div);
+          };
+
+          if (Array.isArray(booking.deployedAssets) && booking.deployedAssets.length) {
+            renderDeployedAssetsPanel(booking.deployedAssets);
+          } else if (String(booking.id || '').startsWith('DB-') && ['confirmed', 'completed'].includes(String(booking.status || '').toLowerCase())) {
+            const dbId = String(booking.id).replace(/^DB-/, '');
+            fetch(apiBase() + '/bookings/' + encodeURIComponent(dbId) + '/assets', { cache: 'no-store' })
+              .then(function (r) { return r.ok ? r.json() : null; })
+              .then(function (payload) {
+                if (payload && Array.isArray(payload.assets) && payload.assets.length) {
+                  booking.deployedAssets = payload.assets;
+                  renderDeployedAssetsPanel(payload.assets);
+                }
+              }).catch(function () {});
+          }
+
           if (booking.selectedMenus && !grid.querySelector('[data-op="selected-menus"]')) {
             let formatted = esc(booking.selectedMenus);
             try {

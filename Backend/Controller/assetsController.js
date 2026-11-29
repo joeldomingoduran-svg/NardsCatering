@@ -22,14 +22,15 @@ exports.createAsset = async (req, res) => {
     if (existing.length) return res.status(409).json({ error: 'An asset with this name already exists' });
     const qty = Math.trunc(Number(quantity) || 0);
     const cleanUnit = unit || 'pcs';
+    const retailPrice = Math.max(0, Math.round((Number(req.body?.retail_price ?? req.body?.retailPrice) || 0) * 100) / 100);
 
     if (req.user?.role === 'manager') {
       const requestId = await createApprovalRequest({
         actionType: 'asset_create',
         targetType: 'asset',
         itemName: name,
-        payload: { name, quantity: qty, unit: cleanUnit },
-        summary: `Add catering asset "${name}" (${qty} ${cleanUnit})`,
+        payload: { name, quantity: qty, unit: cleanUnit, retail_price: retailPrice },
+        summary: `Add catering asset "${name}" (${qty} ${cleanUnit}, ₱${retailPrice.toLocaleString('en-PH')} retail)`,
         user: req.user
       });
       await notify('approval', 'Asset Approval Required', `${req.user.username} requested to add asset "${name}".`, ['admin'], 'assets');
@@ -37,8 +38,8 @@ exports.createAsset = async (req, res) => {
     }
 
     const [result] = await pool.query(
-      'INSERT INTO CateringAssets (name, quantity, unit) VALUES (?, ?, ?)',
-      [name, qty, cleanUnit]
+      'INSERT INTO CateringAssets (name, quantity, unit, retail_price) VALUES (?, ?, ?, ?)',
+      [name, qty, cleanUnit, retailPrice]
     );
     await recordMovement(pool, {
       itemType: 'asset',
@@ -70,6 +71,7 @@ exports.updateAsset = async (req, res) => {
     const prevQty = Math.trunc(Number(prevRows[0].quantity) || 0);
     const newQty = Math.trunc(Number(quantity) || 0);
     const cleanUnit = unit || 'pcs';
+    const retailPrice = Math.max(0, Math.round((Number(req.body?.retail_price ?? req.body?.retailPrice) || 0) * 100) / 100);
 
     if (req.user?.role === 'manager') {
       const requestId = await createApprovalRequest({
@@ -77,8 +79,8 @@ exports.updateAsset = async (req, res) => {
         targetType: 'asset',
         targetId: Number(req.params.id),
         itemName: name,
-        payload: { name, quantity: newQty, unit: cleanUnit, reason: req.body.reason || '' },
-        summary: `Update asset "${name}" (${prevQty} -> ${newQty} ${cleanUnit})`,
+        payload: { name, quantity: newQty, unit: cleanUnit, retail_price: retailPrice, reason: req.body.reason || '' },
+        summary: `Update asset "${name}" (${prevQty} -> ${newQty} ${cleanUnit}, ₱${retailPrice.toLocaleString('en-PH')} retail)`,
         user: req.user
       });
       await notify('approval', 'Asset Approval Required', `${req.user.username} requested to update asset "${name}".`, ['admin'], 'assets');
@@ -86,8 +88,8 @@ exports.updateAsset = async (req, res) => {
     }
 
     const [result] = await pool.query(
-      'UPDATE CateringAssets SET name=?, quantity=?, unit=? WHERE id=?',
-      [name, newQty, cleanUnit, req.params.id]
+      'UPDATE CateringAssets SET name=?, quantity=?, unit=?, retail_price=? WHERE id=?',
+      [name, newQty, cleanUnit, retailPrice, req.params.id]
     );
     if (!result.affectedRows) return res.status(404).json({ error: 'Asset not found' });
     if (newQty !== prevQty) {

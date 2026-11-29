@@ -122,7 +122,6 @@
         </div>
         <div class="bk-toolbar-right">
           <input type="text" id="booking-search" class="bk-search-input" placeholder="Search client, event, or ID..." oninput="renderBookings()">
-          <button class="btn btn-primary" onclick="openBookingModal()">+ New Booking</button>
         </div>
       </div>
       <div class="card" id="bookings-active-section">
@@ -191,7 +190,7 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Asset Name</th><th>Quantity</th><th>Unit</th><th>Actions</th></tr>
+              <tr><th>Asset Name</th><th>Usable Stock</th><th>Damaged</th><th>Unit</th><th>Retail Price</th><th>Actions</th></tr>
             </thead>
             <tbody id="assets-tbody"></tbody>
           </table>
@@ -586,9 +585,12 @@
       <div class="bs-step active"><div class="bs-dot">3</div>Confirmed</div>
     </div>
     <div class="confirm-box" id="confirm-box-content"></div>
-    <div class="modal-actions" style="margin-top:20px">
-      <button class="btn btn-outline" onclick="closeModal('confirm-modal')">Close</button>
-      <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
+    <div class="modal-actions" style="margin-top:20px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <div id="booking-view-actions" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-left:auto">
+        <button class="btn btn-outline" onclick="closeModal('confirm-modal')">Close</button>
+        <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
+      </div>
     </div>
   </div>
 </div>
@@ -708,6 +710,7 @@
           <option value="boxes">boxes</option>
         </select>
       </div>
+      <div class="form-group full"><label>Retail Price (&#8369;) *</label><input id="ast-price" type="number" min="0" step="0.01" placeholder="350"></div>
     </div>
     <div class="modal-actions">
       <button class="btn btn-outline" onclick="closeModal('asset-modal')">Cancel</button>
@@ -1134,6 +1137,10 @@ async function syncFromAPI() {
         if (Number(existing.addGuestsCost) !== addGuestsCost) { existing.addGuestsCost = addGuestsCost; changed = true; }
         if (Number(existing.amount) !== total) { existing.amount = total; changed = true; }
         if (Number(existing.dp) !== Math.round(total * 0.2)) { existing.dp = Math.round(total * 0.2); changed = true; }
+        const freshDep = Array.isArray(row.deployedAssets) ? row.deployedAssets : [];
+        if (JSON.stringify(existing.deployedAssets || []) !== JSON.stringify(freshDep)) {
+          existing.deployedAssets = freshDep; changed = true;
+        }
       } else {
         const pay = paymentFieldsFromRow(row);
         const basePax = pkgMatch ? (Number(pkgMatch.max_guests || pkgMatch.min_guests || 0) || 0) : 0;
@@ -1161,6 +1168,7 @@ async function syncFromAPI() {
           status,
           cancellationReason: row.cancellationReason || '',
           notes:   row.notes || '',
+          deployedAssets: Array.isArray(row.deployedAssets) ? row.deployedAssets : [],
           ...pay
         });
         changed = true;
@@ -2265,13 +2273,14 @@ function renderBookings() {
           <td>
             <div>${auditEscape(b.package || 'No package')}</div>
             <div class="bk-sub"><strong style="color:var(--dark)">${fmtMoney(b.amount)}</strong></div>
+            ${Array.isArray(b.deployedAssets) && b.deployedAssets.length ? `<div class="bk-sub" style="color:#5a4626">Assets deployed: ${b.deployedAssets.map(a => `${auditEscape(a.name)} (${a.qty_deployed}${a.current_stock != null ? ` · ${a.current_stock} left` : ''})`).join(', ')}</div>` : ''}
           </td>
           <td>${payPill}</td>
           <td>${statusBadge(b.status)}${reqBadge}</td>
           <td><div class="bk-actions">
             <button class="btn btn-outline btn-sm" onclick="showConfirmation(data.bookings[${realIdx}])">View</button>
-            <button class="btn btn-outline btn-sm" onclick="openBookingModal(${realIdx})">Edit</button>
-            <button class="btn btn-ghost-danger btn-sm" onclick="deleteBooking(${realIdx})" title="Delete booking">Delete</button>
+            ${b.status === 'Pending' ? `<button class="btn btn-success btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'confirmed')">Accept</button><button class="btn btn-danger btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'cancelled')">Decline</button>` : ''}
+            ${b.status === 'Confirmed' ? `<button class="btn btn-success btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'completed')">Complete</button><button class="btn btn-danger btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'cancelled')">Decline</button>` : ''}
           </div></td>
         </tr>`;
       }).join('')
@@ -2554,7 +2563,124 @@ function showConfirmation(booking) {
         <div style="font-size:${isConfirmed?'28px':'20px'};font-weight:700;color:${isConfirmed?'var(--gold)':'rgba(201,150,58,0.6)'};margin-top:2px">${fmtMoney(balance)}</div>
       </div>
     </div>`;
+  const actions = document.getElementById('booking-view-actions');
+  if (actions) {
+    actions.replaceChildren();
+    const stLower = String(booking.status || 'Pending').toLowerCase();
+    const addAct = (label, cls, fn) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = cls;
+      btn.textContent = label;
+      btn.addEventListener('click', fn);
+      actions.appendChild(btn);
+    };
+    if (stLower === 'pending') {
+      addAct('Accept & Confirm Booking', 'btn btn-success', () => adminHandleBookingDecision(booking.id, 'confirmed'));
+      addAct('Decline Booking', 'btn btn-danger', () => adminHandleBookingDecision(booking.id, 'cancelled'));
+    } else if (stLower === 'confirmed') {
+      addAct('Mark Completed', 'btn btn-success', () => adminHandleBookingDecision(booking.id, 'completed'));
+      addAct('Decline / Cancel', 'btn btn-danger', () => adminHandleBookingDecision(booking.id, 'cancelled'));
+    }
+  }
   openModal('confirm-modal');
+}
+
+async function adminHandleBookingDecision(bookingId, nextStatus) {
+  const booking = data.bookings.find(b => b.id === bookingId);
+  if (!booking) return;
+  const labels = { confirmed: 'Confirmed', completed: 'Completed', cancelled: 'Cancelled' };
+  const label = labels[nextStatus];
+  if (!label) return;
+
+  let deployedAssetsPayload = null;
+  let completionPayload = null;
+  let cancellationReason = '';
+
+  if (nextStatus === 'confirmed') {
+    if (typeof window.promptConfirmDeploymentAssets === 'function') {
+      const dep = await window.promptConfirmDeploymentAssets(booking);
+      if (!dep || dep.cancelled) return;
+      deployedAssetsPayload = dep.deployedAssets || [];
+    }
+  } else if (nextStatus === 'completed') {
+    if (typeof window.promptCompletionConflicts === 'function') {
+      const comp = await window.promptCompletionConflicts(booking);
+      if (!comp || comp.cancelled) return;
+      completionPayload = comp;
+    }
+  } else if (nextStatus === 'cancelled') {
+    const res = await Swal.fire({
+      title: 'Decline / Cancel this booking?',
+      text: `${booking.client}'s ${booking.event} booking will be declined and moved to Cancelled.`,
+      icon: 'warning',
+      input: 'textarea',
+      inputLabel: 'Reason (required)',
+      inputPlaceholder: 'Enter the reason for declining or cancelling this booking',
+      inputAttributes: { maxlength: '500' },
+      inputValidator: v => {
+        if (!String(v || '').trim()) return 'Please enter a reason.';
+        if (String(v).trim().length > 500) return 'Reason must be 500 characters or fewer.';
+      },
+      showCancelButton: true,
+      confirmButtonText: 'Confirm Decline',
+      cancelButtonText: 'Go Back',
+      confirmButtonColor: '#b42318',
+      reverseButtons: true
+    });
+    if (!res.isConfirmed) return;
+    cancellationReason = String(res.value || '').trim();
+  }
+
+  if (booking.id && booking.id.startsWith('DB-')) {
+    const dbId = booking.id.replace('DB-', '');
+    try {
+      const res = await fetch(`${API}/bookings/${dbId}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: nextStatus,
+          cancellationReason,
+          ...(Array.isArray(deployedAssetsPayload) ? { deployedAssets: deployedAssetsPayload } : {}),
+          ...(completionPayload ? {
+            damagedAssets: completionPayload.damagedAssets,
+            damageFee: completionPayload.damageFee,
+            damageFeePaid: completionPayload.damageFeePaid,
+            conflictNotes: completionPayload.conflictNotes
+          } : {})
+        })
+      });
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok) { notify(out.error || `Failed to update booking.`, '❌'); return; }
+      if (Array.isArray(out.deployedAssets) && out.deployedAssets.length) booking.deployedAssets = out.deployedAssets;
+      if (completionPayload) {
+        booking.damageFee = Number(out.damageFeeAmount ?? completionPayload.damageFee) || 0;
+        booking.damageFeePaid = Boolean(out.damageFeePaid ?? completionPayload.damageFeePaid);
+        booking.damageConflictNotes = out.conflictNotes || completionPayload.conflictNotes || '';
+      }
+      if (window.notifyStockShortages) window.notifyStockShortages(out);
+    } catch (e) {
+      notify('Could not reach the server.', '❌');
+      return;
+    }
+  }
+
+  booking.status = label;
+  booking.cancellationReason = cancellationReason;
+  saveData();
+  if (typeof syncInventoryFromAPI === 'function') await syncInventoryFromAPI();
+  if (typeof fetchAssets === 'function') await fetchAssets();
+  if (typeof renderAssets === 'function') renderAssets();
+  if (typeof renderSalesAnalytics === 'function') renderSalesAnalytics();
+  renderBookings();
+  if (document.getElementById('view-calendar')?.classList.contains('active')) renderCalendar();
+  showConfirmation(booking);
+  if (nextStatus === 'confirmed' && Array.isArray(booking.deployedAssets) && booking.deployedAssets.length) {
+    const stockSummary = booking.deployedAssets.map(a => `${a.name}: ${a.current_stock} ${a.unit || 'pcs'} left`).join(', ');
+    notify(`Booking accepted & assets deployed. Remaining stocks: ${stockSummary}`, '✅');
+  } else {
+    notify(`Booking ${label.toLowerCase()}.`, '✅');
+  }
 }
 
 
@@ -2845,9 +2971,11 @@ function openAssetModal(assetId) {
   const asset = assetId ? assetsList.find(a => a.id === assetId) : null;
   editAssetId = assetId || null;
   document.getElementById('asset-modal-title').textContent = asset ? 'Edit Asset' : 'Add Catering Asset';
-  document.getElementById('ast-name').value = asset ? asset.name     : '';
-  document.getElementById('ast-qty').value  = asset ? asset.quantity : '';
-  document.getElementById('ast-unit').value = asset ? asset.unit     : 'pcs';
+  document.getElementById('ast-name').value  = asset ? asset.name : '';
+  document.getElementById('ast-qty').value   = asset ? asset.quantity : '';
+  document.getElementById('ast-unit').value  = asset ? asset.unit : 'pcs';
+  const priceEl = document.getElementById('ast-price');
+  if (priceEl) priceEl.value = asset ? (Number(asset.retail_price) || 0) : '';
   openModal('asset-modal');
 }
 
@@ -2855,16 +2983,19 @@ async function saveAsset() {
   const name     = document.getElementById('ast-name').value.trim();
   const quantity = document.getElementById('ast-qty').value;
   const unit     = document.getElementById('ast-unit').value;
+  const retailRaw = document.getElementById('ast-price')?.value ?? '';
   if (!name || quantity === '') { notify('Fill required fields', '⚠️'); return; }
   if (typeof window.isValidHumanText === 'function' && !window.isValidHumanText(name, 2)) { notify('Enter a valid asset name (letters required).', '⚠️'); return; }
   if (!Number.isInteger(Number(quantity)) || Number(quantity) < 0) { notify('Asset quantity must be a whole number (0 or greater).', '⚠️'); return; }
+  const retail_price = retailRaw === '' ? 0 : Math.round(Number(retailRaw) * 100) / 100;
+  if (!Number.isFinite(retail_price) || retail_price < 0) { notify('Retail price must be 0 or greater.', '⚠️'); return; }
   const duplicate = assetsList.find(asset => asset.id !== editAssetId
     && String(asset.name || '').trim().toLowerCase() === name.toLowerCase());
   if (duplicate) {
     notify('An asset with this name already exists. Restore or edit the existing item.', '⚠️');
     return;
   }
-  const body = { name, quantity: parseInt(quantity), unit };
+  const body = { name, quantity: parseInt(quantity), unit, retail_price };
   try {
     const url    = editAssetId ? `${API}/assets/${editAssetId}` : `${API}/assets`;
     const method = editAssetId ? 'PUT' : 'POST';
@@ -3448,7 +3579,7 @@ function calSelectDay(dateStr) {
         <span style="font-size:11px;font-weight:700;color:${st.color};background:${st.bg};border:1px solid ${st.border};padding:2px 8px;border-radius:999px;white-space:nowrap">${st.label}</span>
       </div>
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-        ${realIdx >= 0 ? `<button class="btn btn-outline btn-sm" style="flex:1;font-size:11px" onclick="openBookingModal(${realIdx})">View / Edit</button>` : ''}
+        ${realIdx >= 0 ? `<button class="btn btn-outline btn-sm" style="flex:1;font-size:11px" onclick="showConfirmation(data.bookings[${realIdx}])">View</button>` : ''}
         ${!isDone && !isCancelled && realIdx >= 0 ? `<button class="btn btn-success btn-sm" style="flex:1;font-size:11px" onclick="calMarkDone(${realIdx})">&#10003; Mark Done</button>` : ''}
         ${isDone ? `<div style="font-size:12px;color:#15803d;font-weight:600;padding:4px 0">&#10003; Completed</div>` : ''}
       </div>

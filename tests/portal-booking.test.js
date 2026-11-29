@@ -812,3 +812,160 @@ test('optional custom event pax auto-subtracts unused head rate from fixed packa
   assert.equal(existing.transportFee, 750);
   assert.equal(existing.amount, 19250);
 });
+
+test('admin bookings restrict add/edit/delete while calendar hides edit on admin and manager', async () => {
+  const adminHtml = read('Admin/Admin.html');
+  assert.equal(adminHtml.includes('>+ New Booking<'), false);
+  assert.equal(adminHtml.includes('onclick="deleteBooking('), false);
+  assert.equal(adminHtml.includes('>View / Edit<'), false);
+  assert.match(adminHtml, /adminHandleBookingDecision\([^)]*confirmed/);
+  assert.match(adminHtml, /adminHandleBookingDecision\([^)]*cancelled/);
+
+  const managerHtml = read('Manager/Manager.html');
+  assert.match(managerHtml, /showConfirmation\(data\.bookings\[\$\{realIdx\}\],\s*\{\s*hideEdit:\s*true\s*\}\)/);
+
+  const pool = {
+    query: async () => [[{ id: 1 }]],
+    getConnection: async () => ({ query: async () => [[]], beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {} })
+  };
+  const mod = { exports: {} };
+  vm.runInNewContext(read('Backend/Controller/bookingsController.js'), {
+    module: mod,
+    exports: mod.exports,
+    process: { env: {} },
+    Date,
+    console,
+    require(name) {
+      if (name === '../Model/db') return pool;
+      if (name === '../Model/audit') return { writeAudit: async () => {} };
+      if (name === '../Model/validators') return { isRealName: () => true, isValidEmail: () => true, isWithinBusinessHours: () => true };
+      if (name === '../Model/notifications') return { notify: async () => {} };
+      if (name === '../Model/address') return { validatePhilippineAddress: () => ({ valid: true }) };
+      if (name === 'stripe') return () => ({});
+      throw new Error(`Unexpected dependency ${name}`);
+    }
+  });
+  const resObj = () => ({ statusCode: 200, payload: null, status(c) { this.statusCode = c; return this; }, json(b) { this.payload = b; return this; } });
+
+  const adminCreate = resObj();
+  await mod.exports.createBooking({ internalBooking: true, user: { role: 'admin', username: 'Admin' }, body: {} }, adminCreate);
+  assert.equal(adminCreate.statusCode, 403);
+
+  const adminUpd = resObj();
+  await mod.exports.updateBooking({ user: { role: 'admin', username: 'Admin' }, params: { id: 1 }, body: {} }, adminUpd);
+  assert.equal(adminUpd.statusCode, 403);
+
+  const adminDel = resObj();
+  await mod.exports.deleteBooking({ user: { role: 'admin', username: 'Admin' }, params: { id: 1 } }, adminDel);
+  assert.equal(adminDel.statusCode, 403);
+});
+
+test('asset retail prices persist and damaged asset completion fee auto-calculates', async () => {
+  const adminHtml = read('Admin/Admin.html');
+  const managerHtml = read('Manager/Manager.html');
+  const extrasJs = read('Admin/operations-extras.js');
+  assert.match(adminHtml, /id="ast-price"/);
+  assert.match(managerHtml, /id="ast-price"/);
+  assert.match(extrasJs, /Auto-calculated:/);
+  assert.match(extrasJs, /Deployed Catering Assets &amp; Remaining Inventory Stocks/);
+
+  // Verify assetsController persists retail_price for admin and includes it for manager approvals
+  const savedQueries = [];
+  const assetPool = {
+    query: async (sql, params) => {
+      savedQueries.push({ sql, params });
+      if (sql.includes('SELECT id FROM CateringAssets WHERE LOWER(TRIM(name))')) return [[]];
+      if (sql.includes('INSERT INTO CateringAssets')) return [{ insertId: 12 }];
+      if (sql.includes('INSERT INTO inventory_movements')) return [{ insertId: 1 }];
+      return [[{ quantity: 50 }]];
+    }
+  };
+  const assetsMod = { exports: {} };
+  const assetsFile = read('Backend/Controller/assetsController.js');
+  vm.runInNewContext(assetsFile, {
+    module: assetsMod,
+    exports: assetsMod.exports,
+    require: (id) => {
+      if (id.includes('/db')) return assetPool;
+      if (id.includes('/notifications')) return { notify: async () => {} };
+      if (id.includes('/stockMovements')) return { recordMovement: async () => {}, createApprovalRequest: async () => 55 };
+      return require(id);
+    },
+    console
+  });
+  const res = { statusCode: 200, payload: null, status(c) { this.statusCode = c; return this; }, json(b) { this.payload = b; return this; } };
+  await assetsMod.exports.createAsset({ body: { name: 'Monobloc Chair', quantity: 50, unit: 'pcs', retail_price: 350 }, user: { role: 'admin', username: 'Admin' } }, res);
+  assert.equal(res.statusCode, 201);
+  const ins = savedQueries.find((q) => q.sql.includes('INSERT INTO CateringAssets'));
+  assert.ok(ins && ins.params[3] === 350);
+
+  // Verify operations-extras promptCompletionConflicts auto-calculates 4 damaged chairs * 350 = 1400
+  const feeInp = { value: '0' };
+  const breakdownEl = { innerHTML: '' };
+  const statusTag = { style: {}, textContent: '' };
+  const completeCb = { checked: true, listeners: {}, addEventListener(e, fn) { this.listeners[e] = fn; } };
+  const dmgInp = {
+    value: '0',
+    dataset: { assetId: '6', req: '50', unit: 'pcs', retail: '350', name: 'Monobloc Chair', idx: '0' },
+    listeners: {},
+    addEventListener(e, fn) { this.listeners[e] = fn; }
+  };
+  const prevLine = { style: {}, textContent: '' };
+  const opsCtx = {
+    API: '',
+    sessionStorage: { getItem: () => JSON.stringify({ role: 'manager', username: 'Manager1' }) },
+    Event: function Event(type) { this.type = type; },
+    fetch: async (url) => {
+      if (String(url).includes('/assets')) {
+        return { ok: true, json: async () => ({ assets: [{ asset_id: 6, name: 'Monobloc Chair', unit: 'pcs', qty_required: 50, retail_price: 350 }] }) };
+      }
+      return { ok: true, json: async () => [] };
+    },
+    setInterval: () => 0,
+    document: {
+      hidden: false,
+      getElementById(id) {
+        if (id === 'swal-comp-fee') return feeInp;
+        if (id === 'swal-comp-fee-breakdown') return breakdownEl;
+        if (id === 'swal-assets-status-tag') return statusTag;
+        if (id === 'swal-assets-complete') return completeCb;
+        if (id === 'swal-comp-paid') return { checked: true };
+        if (id === 'swal-comp-notes') return { value: '' };
+        return null;
+      },
+      querySelector(sel) {
+        if (sel === '.dmg-preview-line[data-idx="0"]') return prevLine;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === '.swal-dmg-asset-qty') return [dmgInp];
+        return [];
+      }
+    },
+    window: {
+      assetsList: [{ id: 6, name: 'Monobloc Chair', quantity: 100, unit: 'pcs', retail_price: 350 }],
+      Swal: {
+        async fire(cfg) {
+          if (typeof cfg.didOpen === 'function') cfg.didOpen();
+          dmgInp.value = '4';
+          dmgInp.listeners.input();
+          const val = cfg.preConfirm();
+          return { isConfirmed: true, value: val };
+        }
+      }
+    }
+  };
+  opsCtx.window.document = opsCtx.document;
+  vm.runInNewContext(extrasJs, opsCtx);
+  const compResult = await opsCtx.window.promptCompletionConflicts({ id: 'DB-55', client: 'Ana', event: 'Wedding', package: 'Package A' });
+  assert.equal(compResult.cancelled, false);
+  assert.equal(feeInp.value, '1400');
+  assert.equal(compResult.damageFee, 1400);
+  assert.match(breakdownEl.innerHTML, /1,400/);
+
+  // Verify Customer Confirm Venue button exists and submit checks _custVenueConfirmed
+  const custHtml = read('Customer/index.html');
+  assert.match(custHtml, /id="cust-confirm-venue-btn"/);
+  assert.match(custHtml, /async function confirmVenueAddress\(\)/);
+  assert.match(custHtml, /!window\._custVenueConfirmed/);
+});

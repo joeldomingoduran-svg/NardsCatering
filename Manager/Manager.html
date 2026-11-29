@@ -207,7 +207,7 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Asset Name</th><th>Quantity</th><th>Unit</th><th>Actions</th></tr>
+              <tr><th>Asset Name</th><th>Usable Stock</th><th>Damaged</th><th>Unit</th><th>Retail Price</th><th>Actions</th></tr>
             </thead>
             <tbody id="assets-tbody"></tbody>
           </table>
@@ -656,6 +656,7 @@
           <option value="boxes">boxes</option>
         </select>
       </div>
+      <div class="form-group full"><label>Retail Price (&#8369;) *</label><input id="ast-price" type="number" min="0" step="0.01" placeholder="350"></div>
     </div>
     <div class="modal-actions">
       <button class="btn btn-outline" onclick="closeModal('asset-modal')">Cancel</button>
@@ -1058,6 +1059,10 @@ async function syncFromAPI() {
         if (JSON.stringify(existing.assignedEmployees || []) !== JSON.stringify(freshTeam)) {
           existing.assignedEmployees = freshTeam; changed = true;
         }
+        const freshDep = Array.isArray(row.deployedAssets) ? row.deployedAssets : [];
+        if (JSON.stringify(existing.deployedAssets || []) !== JSON.stringify(freshDep)) {
+          existing.deployedAssets = freshDep; changed = true;
+        }
       } else {
         const pay = paymentFieldsFromRow(row);
         const basePax = pkgMatch ? (Number(pkgMatch.max_guests || pkgMatch.min_guests || 0) || 0) : 0;
@@ -1087,6 +1092,7 @@ async function syncFromAPI() {
           archived: Boolean(Number(row.is_archived)),
           notes:   row.notes || '',
           assignedEmployees: Array.isArray(row.assignedEmployees) ? row.assignedEmployees : [],
+          deployedAssets: Array.isArray(row.deployedAssets) ? row.deployedAssets : [],
           ...pay
         });
         changed = true;
@@ -2040,6 +2046,7 @@ function renderBookings() {
           <td>
             <div>${auditEscape(b.package || 'No package')}</div>
             <div class="bk-sub"><strong style="color:var(--dark)">${fmtMoney(b.amount)}</strong></div>
+            ${Array.isArray(b.deployedAssets) && b.deployedAssets.length ? `<div class="bk-sub" style="color:#5a4626">Assets deployed: ${b.deployedAssets.map(a => `${auditEscape(a.name)} (${a.qty_deployed}${a.current_stock != null ? ` · ${a.current_stock} left` : ''})`).join(', ')}</div>` : ''}
           </td>
           <td>${payHtml}</td>
           <td>${statusBadge(b.status)}${reqBadge}</td>
@@ -2487,7 +2494,7 @@ function printBusinessReport() {
 
 
 
-function showConfirmation(booking) {
+function showConfirmation(booking, options) {
   if (!booking) return;
   const dp      = booking.dp || 0;
   const balance = booking.amount - dp;
@@ -2552,7 +2559,7 @@ function showConfirmation(booking) {
     if (booking.archived) {
       addAction('Delete', 'btn btn-danger', () => deleteBooking(idx));
     } else {
-      if (idx >= 0) addAction('Edit Booking', 'btn btn-outline', () => {
+      if (idx >= 0 && !(options && options.hideEdit)) addAction('Edit Booking', 'btn btn-outline', () => {
         closeModal('confirm-modal');
         openBookingModal(idx);
       });
@@ -2599,6 +2606,9 @@ async function applyBookingStatusChange(booking, nextStatus, cancellationReason,
         notify((response.error || `Failed to mark booking ${label.toLowerCase()}`) + details, '❌');
         return false;
       }
+      if (Array.isArray(response.deployedAssets) && response.deployedAssets.length) {
+        booking.deployedAssets = response.deployedAssets;
+      }
       if (extraPayload && extraPayload.damageFee !== undefined) {
         booking.damageFee = Number(response.damageFeeAmount ?? extraPayload.damageFee) || 0;
         booking.damageFeePaid = Boolean(response.damageFeePaid ?? extraPayload.damageFeePaid);
@@ -2631,11 +2641,17 @@ async function applyBookingStatusChange(booking, nextStatus, cancellationReason,
   if (nextStatus === 'confirmed' || nextStatus === 'cancelled' || nextStatus === 'completed') {
     await syncInventoryFromAPI();
     await fetchAssets();
+    if (typeof renderAssets === 'function') renderAssets();
   }
   renderBookings();
   if (document.getElementById('view-calendar').classList.contains('active')) renderCalendar();
   showConfirmation(booking);
-  notify(`Booking ${label.toLowerCase()}.`, '✅');
+  if (nextStatus === 'confirmed' && Array.isArray(booking.deployedAssets) && booking.deployedAssets.length) {
+    const stockSummary = booking.deployedAssets.map(a => `${a.name}: ${a.current_stock} ${a.unit || 'pcs'} left`).join(', ');
+    notify(`Booking confirmed & assets deployed. Remaining stocks: ${stockSummary}`, '✅');
+  } else {
+    notify(`Booking ${label.toLowerCase()}.`, '✅');
+  }
   return true;
 }
 
@@ -2987,9 +3003,11 @@ function openAssetModal(assetId) {
   const asset = assetId ? assetsList.find(a => a.id === assetId) : null;
   editAssetId = assetId || null;
   document.getElementById('asset-modal-title').textContent = asset ? 'Edit Asset' : 'Add Catering Asset';
-  document.getElementById('ast-name').value = asset ? asset.name     : '';
-  document.getElementById('ast-qty').value  = asset ? asset.quantity : '';
-  document.getElementById('ast-unit').value = asset ? asset.unit     : 'pcs';
+  document.getElementById('ast-name').value  = asset ? asset.name : '';
+  document.getElementById('ast-qty').value   = asset ? asset.quantity : '';
+  document.getElementById('ast-unit').value  = asset ? asset.unit : 'pcs';
+  const priceEl = document.getElementById('ast-price');
+  if (priceEl) priceEl.value = asset ? (Number(asset.retail_price) || 0) : '';
   openModal('asset-modal');
 }
 
@@ -2997,16 +3015,19 @@ async function saveAsset() {
   const name     = document.getElementById('ast-name').value.trim();
   const quantity = document.getElementById('ast-qty').value;
   const unit     = document.getElementById('ast-unit').value;
+  const retailRaw = document.getElementById('ast-price')?.value ?? '';
   if (!name || quantity === '') { notify('Fill required fields', '⚠️'); return; }
   if (typeof window.isValidHumanText === 'function' && !window.isValidHumanText(name, 2)) { notify('Enter a valid asset name (letters required).', '⚠️'); return; }
   if (!Number.isInteger(Number(quantity)) || Number(quantity) < 0) { notify('Asset quantity must be a whole number (0 or greater).', '⚠️'); return; }
+  const retail_price = retailRaw === '' ? 0 : Math.round(Number(retailRaw) * 100) / 100;
+  if (!Number.isFinite(retail_price) || retail_price < 0) { notify('Retail price must be 0 or greater.', '⚠️'); return; }
   const duplicate = assetsList.find(asset => asset.id !== editAssetId
     && String(asset.name || '').trim().toLowerCase() === name.toLowerCase());
   if (duplicate) {
     notify('An asset with this name already exists. Restore or edit the existing item.', '⚠️');
     return;
   }
-  const body = { name, quantity: parseInt(quantity), unit };
+  const body = { name, quantity: parseInt(quantity), unit, retail_price };
   try {
     const url    = editAssetId ? `${API}/assets/${editAssetId}` : `${API}/assets`;
     const method = editAssetId ? 'PUT' : 'POST';
@@ -3609,7 +3630,7 @@ function calSelectDay(dateStr) {
         <span style="font-size:11px;font-weight:700;color:${st.color};background:${st.bg};border:1px solid ${st.border};padding:2px 8px;border-radius:999px;white-space:nowrap">${st.label}</span>
       </div>
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-        ${realIdx >= 0 ? `<button class="btn btn-outline btn-sm" style="flex:1;font-size:11px" onclick="showConfirmation(data.bookings[${realIdx}])">View</button>` : ''}
+        ${realIdx >= 0 ? `<button class="btn btn-outline btn-sm" style="flex:1;font-size:11px" onclick="showConfirmation(data.bookings[${realIdx}], { hideEdit: true })">View</button>` : ''}
         ${isDone ? `<div style="font-size:12px;color:#15803d;font-weight:600;padding:4px 0">&#10003; Completed</div>` : ''}
       </div>
     </div>`;
