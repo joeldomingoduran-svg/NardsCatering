@@ -126,20 +126,30 @@ async function osrmRoadKm(fromLat, fromLon, toLat, toLon) {
   if (typeof fetch === 'function' && typeof AbortController === 'function') {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2200);
-      const url = `https://router.project-osrm.org/route/v1/driving/${fromLon},${fromLat};${toLon},${toLat}?overview=false`;
+      const timer = setTimeout(() => controller.abort(), 2400);
+      const url = `https://router.project-osrm.org/route/v1/driving/${fromLon},${fromLat};${toLon},${toLat}?overview=simplified&geometries=geojson`;
       const res = await fetch(url, { signal: controller.signal, headers: { 'User-Agent': 'NardsCateringBookingSystem/1.0' } });
       clearTimeout(timer);
       if (res && res.ok) {
         const out = await res.json().catch(() => null);
-        const meters = out?.routes?.[0]?.distance;
+        const route = out?.routes?.[0];
+        const meters = route?.distance;
         if (Number.isFinite(meters) && meters >= 0) {
-          return { km: Math.round((meters / 1000) * 10) / 10, source: 'map-driving-route' };
+          const coords = Array.isArray(route?.geometry?.coordinates)
+            ? route.geometry.coordinates.map(([lon, lat]) => [Number(lat.toFixed(5)), Number(lon.toFixed(5))])
+            : null;
+          const durationMinutes = Number.isFinite(route?.duration) ? Math.max(1, Math.round(route.duration / 60)) : null;
+          return {
+            km: Math.round((meters / 1000) * 10) / 10,
+            durationMinutes,
+            routeLatLngs: coords,
+            source: 'map-driving-route'
+          };
         }
       }
     } catch (e) {}
   }
-  return { km: haversineRoadKm(fromLat, fromLon, toLat, toLon), source: 'map-pin-distance' };
+  return { km: haversineRoadKm(fromLat, fromLon, toLat, toLon), durationMinutes: null, routeLatLngs: null, source: 'map-pin-distance' };
 }
 
 async function resolveAddressWithMaps(address, distanceKmOverride, options = {}) {
@@ -158,6 +168,8 @@ async function resolveAddressWithMaps(address, distanceKmOverride, options = {})
     return {
       ...computeTransportFee(effectiveKm),
       estimatedDistanceKm: routed.km,
+      durationMinutes: routed.durationMinutes,
+      routeLatLngs: routed.routeLatLngs,
       ...links,
       lat: pinLat,
       lon: pinLng,
@@ -187,6 +199,8 @@ async function resolveAddressWithMaps(address, distanceKmOverride, options = {})
           return {
             ...computeTransportFee(routed.km),
             estimatedDistanceKm: routed.km,
+            durationMinutes: routed.durationMinutes,
+            routeLatLngs: routed.routeLatLngs,
             ...buildGoogleMapsLinks(raw, hitLat, hitLon),
             lat: hitLat,
             lon: hitLon,

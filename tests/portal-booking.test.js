@@ -753,3 +753,62 @@ test('cancelled bookings and accepted cancel requests are excluded from All and 
     assert.ok(!tbody.innerHTML.includes('Active Client'), `${portalFile}: expected Active Client excluded from Cancelled section`);
   }
 });
+
+test('optional custom event pax auto-subtracts unused head rate from fixed package price', async () => {
+  // 1. Backend controller helper test: 25,000 for 50 persons, client enters 37 -> subtracts 13 * 500 = 6,500 -> 18,500
+  const ctrlMod = { exports: {} };
+  vm.runInNewContext(read('Backend/Controller/bookingsController.js'), {
+    module: ctrlMod,
+    exports: ctrlMod.exports,
+    process: { env: {} },
+    Date,
+    console,
+    require(name) {
+      if (name === '../Model/db') return { query: async () => [[]] };
+      if (name === '../Model/audit') return { writeAudit: async () => {} };
+      if (name === '../Model/validators') return { isRealName: () => true, isValidEmail: () => true, isWithinBusinessHours: () => true };
+      if (name === '../Model/notifications') return { notify: async () => {} };
+      if (name === '../Model/address') return { validatePhilippineAddress: () => ({ valid: true }) };
+      if (name === 'stripe') return () => ({});
+      throw new Error(`Unexpected dependency ${name}`);
+    }
+  });
+
+  const reduced = ctrlMod.exports.computePackageGuestPricing(25000, 50, 37, 0);
+  assert.equal(reduced.subtractedPax, 13);
+  assert.equal(reduced.perHeadRate, 500);
+  assert.equal(reduced.deductionAmount, 6500);
+  assert.equal(reduced.adjustedPkgPrice, 18500);
+  assert.equal(reduced.totalGuests, 37);
+  assert.equal(reduced.effectiveAddGuests, 0);
+
+  const defaultFull = ctrlMod.exports.computePackageGuestPricing(25000, 50, '', 4);
+  assert.equal(defaultFull.subtractedPax, 0);
+  assert.equal(defaultFull.adjustedPkgPrice, 25000);
+  assert.equal(defaultFull.addGuestsCost, 4 * 350);
+  assert.equal(defaultFull.totalGuests, 54);
+
+  // 2. Customer portal getSelectedPackageDetails() + Admin syncFromAPI() parity check
+  const adminHtml = read('Admin/Admin.html');
+  const existing = { id: 'DB-77', client: 'Ana Reyes', guests: 37, date: '2030-06-10', venue: 'Tanay, Rizal' };
+  const adminCtx = {
+    API: '',
+    packagesList: [{ name: 'Package A', price: 25000, max_guests: 50 }],
+    data: { bookings: [existing], deletedBookingIds: [] },
+    fetch: async () => ({
+      ok: true,
+      json: async () => [{
+        id: 77, clientName: 'Ana Reyes', phone: '09171234567', email: 'ana@example.com',
+        eventType: 'Birthday Party', eventDate: '2030-06-10', eventTime: '12:00:00',
+        guests: 37, package: 'Package A', address: 'Brgy. Sampaloc, Tanay, Rizal', status: 'completed',
+        distance_km: 30, transport_fee: 750, additional_cost: 0, additional_guests: 0, paymentStatus: 'paid'
+      }]
+    }),
+    saveData() {}
+  };
+  vm.runInNewContext(extract(adminHtml, 'function paymentFieldsFromRow(row)') + '\n' + extract(adminHtml, 'async function syncFromAPI()'), adminCtx);
+  await adminCtx.syncFromAPI();
+  assert.equal(existing.basePkgAmount, 18500);
+  assert.equal(existing.transportFee, 750);
+  assert.equal(existing.amount, 19250);
+});

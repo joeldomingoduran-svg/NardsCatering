@@ -231,7 +231,11 @@
     }
     var gUrl = (out && out.googleMapsUrl) ||
       ('https://www.google.com/maps/dir/?api=1&origin=' + encodeURIComponent('09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal') + '&destination=' + encodeURIComponent(trimmed) + '&travelmode=driving');
-    var distNote = out && typeof out.distanceKm === 'number' ? ' (' + out.distanceKm + ' km from Cainta)' : '';
+    var distKm = out && typeof out.distanceKm === 'number' ? out.distanceKm : null;
+    var feeAmt = out && typeof out.transportFee === 'number' ? out.transportFee : (distKm != null ? computeTransportFee(distKm) : null);
+    var distNote = distKm != null
+      ? ' (' + distKm + ' km · Van Fee: ₱' + Number(feeAmt).toLocaleString('en-PH') + ')'
+      : '';
     badge.style.display = 'block';
     badge.innerHTML = '<a href="' + String(gUrl).replace(/"/g, '&quot;') + '" target="_blank" rel="noopener noreferrer" style="color:#92400e;font-weight:600;text-decoration:underline">&#128205; Open Route in Google Maps' + distNote + ' &#8599;</a>';
   }
@@ -242,17 +246,38 @@
     var pkg = selectedPackage();
     var price = pkg ? Number(pkg.price) || 0 : 0;
     var addEl = $('bk-addguests');
-    var addGuests = addEl ? Math.max(0, Math.trunc(Number(addEl.value) || 0)) : 0;
+    var paxEl = $('bk-pax');
     var basePax = pkg ? (Number(pkg.max_guests || pkg.maxGuests || pkg.min_guests || pkg.minGuests || 0) || 0) : 0;
-    if (addEl && $('bk-guests')) {
-      $('bk-guests').value = pkg ? (basePax + addGuests || 1) : (addGuests || 0);
+    var rawPax = paxEl && String(paxEl.value || '').trim() !== '' ? Math.max(1, Math.trunc(Number(paxEl.value) || 0)) : null;
+    var addGuests = addEl ? Math.max(0, Math.trunc(Number(addEl.value) || 0)) : 0;
+
+    var effectivePkgBase = price;
+    if (pkg && basePax > 0 && rawPax !== null && rawPax < basePax) {
+      var perHead = price / basePax;
+      var subtracted = basePax - rawPax;
+      var deduction = Math.round(subtracted * perHead);
+      effectivePkgBase = Math.max(0, price - deduction);
+      addGuests = 0;
+      if (addEl) { addEl.value = ''; addEl.disabled = true; }
+      if ($('bk-guests')) $('bk-guests').value = rawPax;
+      if (paxEl) hint(paxEl, 'Reduced ' + rawPax + ' pax (−' + subtracted + ' × ₱' + Math.round(perHead).toLocaleString('en-PH') + ' = −₱' + deduction.toLocaleString('en-PH') + ' off)');
+    } else {
+      if (addEl) addEl.disabled = false;
+      if (pkg && basePax > 0 && rawPax !== null && rawPax > basePax && addGuests === 0) {
+        addGuests = rawPax - basePax;
+      }
+      if ($('bk-guests')) {
+        $('bk-guests').value = pkg ? ((basePax + addGuests) || rawPax || 1) : (rawPax || addGuests || 0);
+      }
+      if (paxEl) hint(paxEl, basePax ? ('Package offer covers ' + basePax + ' pax (optional: type fewer to auto-subtract).') : '');
     }
+
     var guestExtraFee = addGuests * 350;
     var extra = Math.max(0, Number($('bk-addcost') && $('bk-addcost').value) || 0);
     var distEl = $('bk-distance');
     var transportFee = distEl ? computeTransportFee(distEl.value) : 0;
     if ($('bk-transportfee')) $('bk-transportfee').value = pkg ? transportFee : (distEl ? transportFee : '');
-    var adjustedPkgPrice = pkg ? (price + guestExtraFee) : '';
+    var adjustedPkgPrice = pkg ? (effectivePkgBase + guestExtraFee) : '';
     priceEl.value = adjustedPkgPrice;
     var total = pkg ? (adjustedPkgPrice + extra + transportFee) : '';
     totalEl.value = total;
@@ -364,6 +389,7 @@
   function bind() {
     var map = { 'bk-date': ['change', function () { checkDate(true); checkTime(false); }], 'bk-time': ['blur', function () { checkTime(true); }],
       'bk-addguests': ['input', function () { checkGuests(true); recalc(); }],
+      'bk-pax': ['input', recalc],
       'bk-guests': ['input', function () { checkGuests(true); }], 'bk-email': ['blur', function () { checkEmail(true); }],
       'bk-package': ['change', onPackageChange], 'bk-addcost': ['input', recalc], 'bk-distance': ['input', recalc] };
     Object.keys(map).forEach(function (id) { if ($(id)) $(id).addEventListener(map[id][0], map[id][1]); });
@@ -396,6 +422,9 @@
       prepareFields();
       var b = editingBooking();
       if (b) {
+        var bPkg = selectedPackage();
+        var bBase = bPkg ? (Number(bPkg.max_guests || bPkg.maxGuests || bPkg.min_guests || bPkg.minGuests || 0) || 0) : 0;
+        if ($('bk-pax')) $('bk-pax').value = (bBase > 0 && Number(b.guests) > 0 && Number(b.guests) < bBase) ? b.guests : '';
         if ($('bk-addguests')) $('bk-addguests').value = b.addGuests || '';
         if ($('bk-addreq')) $('bk-addreq').value = b.addReq || '';
         if ($('bk-addcost')) $('bk-addcost').value = b.addCost || '';
@@ -403,6 +432,7 @@
         updateVenueMapLink(b.venue || '', b.distanceKm ? { valid: true, distanceKm: b.distanceKm } : null);
         recalc();
       } else {
+        if ($('bk-pax')) $('bk-pax').value = '';
         if ($('bk-addguests')) $('bk-addguests').value = '';
         if ($('bk-distance')) $('bk-distance').value = '';
         updateVenueMapLink('', null);

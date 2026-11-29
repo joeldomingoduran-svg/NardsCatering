@@ -605,19 +605,23 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
           </div>
         </div>
 
-        <div id="cust-venue-pin-panel" style="margin:6px 0 18px;padding:12px 14px;border-radius:12px;background:#fffdf8;border:1px solid #e2d2b4">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
-            <div style="font-size:12.5px;color:#4a371c;line-height:1.4">
-              <strong>&#128205; Pin Event Venue (Nationwide Map):</strong> Click or drag pin on the map to set exact venue.<br>
-              <small style="color:#786448">Starting Base: <strong>09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal</strong></small>
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-              <button type="button" id="cust-locate-addr-btn" onclick="locateTypedAddressOnMap()" style="padding:5px 10px;border-radius:7px;border:1px solid #b88c42;background:#fff;color:#6f4b16;font-size:12px;font-weight:600;cursor:pointer">&#128269; Locate Typed Address</button>
-              <button type="button" onclick="resetVenueMapPin()" style="padding:5px 10px;border-radius:7px;border:1px solid #d7c7a7;background:#faf5ea;color:#5a4a33;font-size:12px;font-weight:600;cursor:pointer">Center Base</button>
+        <div id="cust-venue-pin-panel" style="margin:6px 0 18px;padding:14px 16px;border-radius:12px;background:#fffdf8;border:1px solid #e2d2b4">
+          <div style="margin-bottom:10px">
+            <div style="font-size:13px;color:#3d2d17;font-weight:700">&#128205; Pin Event Venue &amp; Auto-Calculate Van Transport (Nationwide)</div>
+            <div style="font-size:12px;color:#6b573b;margin-top:3px;line-height:1.5">
+              <strong>Starting Base:</strong> 09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal<br>
+              <span>1. Search your venue below or click anywhere on the map &rarr; 2. Drag pin to fine-tune &rarr; 3. Exact driving km &amp; van fee calculate automatically.</span>
             </div>
           </div>
-          <div id="cust-pin-map" style="height:250px;width:100%;border-radius:10px;border:1px solid #dfd0b4;z-index:1;background:#efe8d8"></div>
-          <small id="cust-pin-status" style="display:block;margin-top:6px;font-size:12px;color:#6b573b">Pin coordinates: Not pinned yet &mdash; click anywhere on the map or enter your address above.</small>
+          <div style="position:relative;display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+            <input type="text" id="cust-map-search" placeholder="Search landmark, barangay, town, or venue (e.g. Tanay, Rizal)" autocomplete="off" style="flex:1;min-width:210px;padding:8px 11px;border-radius:8px;border:1px solid #d4b886;background:#fff;font-size:13px">
+            <button type="button" id="cust-locate-addr-btn" onclick="searchPinLocation()" style="padding:7px 12px;border-radius:8px;border:1px solid #9a6b24;background:#9a6b24;color:#fff;font-size:12.5px;font-weight:600;cursor:pointer">&#128269; Search Map</button>
+            <button type="button" onclick="useMyCurrentLocationPin()" style="padding:7px 11px;border-radius:8px;border:1px solid #b88c42;background:#fff;color:#6f4b16;font-size:12px;font-weight:600;cursor:pointer">&#127919; My Location</button>
+            <button type="button" onclick="resetVenueMapPin()" style="padding:7px 11px;border-radius:8px;border:1px solid #d7c7a7;background:#faf5ea;color:#5a4a33;font-size:12px;font-weight:600;cursor:pointer">Center Base</button>
+            <div id="cust-map-suggestions" style="display:none;position:absolute;top:100%;left:0;right:0;z-index:500;background:#fff;border:1px solid #d4b886;border-radius:8px;box-shadow:0 8px 22px rgba(45,35,18,.15);max-height:200px;overflow-y:auto;margin-top:3px"></div>
+          </div>
+          <div id="cust-pin-map" style="height:270px;width:100%;border-radius:10px;border:1px solid #dfd0b4;z-index:1;background:#efe8d8"></div>
+          <small id="cust-pin-status" style="display:block;margin-top:7px;font-size:12px;color:#5a4424;font-weight:500">Pin coordinates: Not pinned yet &mdash; search above or click anywhere on the Philippine map.</small>
         </div>
 
         <div class="form-row">
@@ -657,15 +661,27 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
 
         <div class="form-row">
           <div class="form-group">
-            <label for="additional-guests">Additional Guests <small style="font-weight:400;color:var(--muted)">(Optional &mdash; &#8369;350 / person)</small></label>
+            <label for="event-pax">Number of Persons in Event <small style="font-weight:400;color:var(--muted)">(Optional Pax &mdash; auto-subtracts if less than offer)</small></label>
+            <input type="number" id="event-pax" name="customPax" min="1" step="1" placeholder="Default: full package pax (e.g. 50)">
+            <small id="event-pax-hint" style="color:var(--muted);display:block;margin-top:4px">Leave blank to keep the fixed package pax, or enter fewer guests (e.g. 37) to auto-deduct unused heads.</small>
+            <small id="event-pax-msg" style="display:none;color:#c0392b"></small>
+          </div>
+          <div class="form-group">
+            <label for="additional-guests">Additional Guests <small style="font-weight:400;color:var(--muted)">(Optional &mdash; &#8369;350 / person beyond package)</small></label>
             <input type="number" id="additional-guests" name="additionalGuests" min="0" step="1" placeholder="0 (optional)">
             <small id="additional-guests-hint" style="color:var(--muted);display:block;margin-top:4px">Included package capacity is covered. Enter only extra guests beyond the package.</small>
             <small id="guests-msg" style="display:none;color:#c0392b"></small>
           </div>
-          <div class="form-group">
-            <label for="distance-km">Distance from Base (km) <small style="font-weight:400;color:var(--muted)">(&#8369;500 within 20 km + &#8369;25/km van gas &amp; dispatch nationwide)</small></label>
-            <input type="number" id="distance-km" name="distanceKm" min="0" step="0.5" placeholder="0 (auto-computed from map pin)">
-            <small id="transport-preview" style="color:#5a4a33;display:block;margin-top:4px">Van Transport Fee: &#8369;500 (within 20 km of 09 Track n Field, San Juan, Cainta; +&#8369;25/km nationwide).</small>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group" style="grid-column:1/-1">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <label for="distance-km" style="margin:0">Driving Distance from Base (km) <small style="font-weight:400;color:var(--muted)">(&#8369;500 within 20 km + &#8369;25/km van gas &amp; dispatch nationwide)</small></label>
+              <button type="button" id="cust-manual-dist-btn" onclick="toggleManualDistanceEdit()" style="padding:2px 8px;border-radius:6px;border:1px solid #d4b886;background:#fff;color:#6f4b16;font-size:11.5px;font-weight:600;cursor:pointer">Adjust manually</button>
+            </div>
+            <input type="number" id="distance-km" name="distanceKm" min="0" step="0.5" readonly placeholder="Auto-computed when you pin or enter venue" style="background:#f9f6ef;margin-top:6px">
+            <small id="transport-preview" style="color:#5a4a33;display:block;margin-top:5px">Van Transport Fee: &#8369;500 (within 20 km of 09 Track n Field, San Juan, Cainta; +&#8369;25/km nationwide).</small>
             <small id="distance-msg" style="display:none;color:#c0392b"></small>
           </div>
         </div>
@@ -1413,7 +1429,35 @@ function getSelectedPackageDetails() {
   const basePax = parseInt(opt?.dataset?.max || 0, 10) || 0;
   const menuLimit = Math.max(0, parseInt(opt?.dataset?.limit || '0', 10) || 0);
   const dessertLimit = Math.max(0, parseInt(opt?.dataset?.dessertLimit || '0', 10) || 0);
-  const addGuests = Math.max(0, parseInt(document.getElementById('additional-guests')?.value || '0', 10) || 0);
+  const rawPaxVal = String(document.getElementById('event-pax')?.value || '').trim();
+  const parsedCustomPax = rawPaxVal !== '' ? Math.trunc(Number(rawPaxVal)) : null;
+  const hasValidCustomPax = parsedCustomPax !== null && Number.isInteger(parsedCustomPax) && parsedCustomPax >= 1;
+  const rawAddGuests = Math.max(0, parseInt(document.getElementById('additional-guests')?.value || '0', 10) || 0);
+
+  let effectivePkgPrice = basePrice;
+  let subtractedPax = 0;
+  let perHeadRate = basePax > 0 ? (basePrice / basePax) : 0;
+  let paxDeduction = 0;
+  let addGuests = rawAddGuests;
+  let totalEventPax = basePax + addGuests;
+
+  if (basePrice > 0 && basePax > 0 && hasValidCustomPax) {
+    if (parsedCustomPax < basePax) {
+      subtractedPax = basePax - parsedCustomPax;
+      paxDeduction = Math.round(subtractedPax * perHeadRate);
+      effectivePkgPrice = Math.max(0, basePrice - paxDeduction);
+      addGuests = 0;
+      totalEventPax = parsedCustomPax;
+    } else if (parsedCustomPax > basePax) {
+      addGuests = rawAddGuests > 0 ? rawAddGuests : (parsedCustomPax - basePax);
+      totalEventPax = basePax + addGuests;
+    } else {
+      totalEventPax = basePax + addGuests;
+    }
+  } else if (hasValidCustomPax && basePax === 0) {
+    totalEventPax = parsedCustomPax + addGuests;
+  }
+
   const chosenMainDishes = getSelectedMainDishes();
   const chosenDesserts = dessertLimit > 0
     ? getSelectedDessertDishes()
@@ -1424,11 +1468,17 @@ function getSelectedPackageDetails() {
   const extraMenus = extraMenuItems.length;
   const extraMenuCost = extraMenuItems.reduce((sum, item) => sum + item.price, 0);
   const t = getTransportDetails();
-  const adjustedPrice = basePrice ? basePrice + (addGuests * ADDITIONAL_GUEST_RATE) + extraMenuCost + t.transportFee : 0;
+  const adjustedPrice = basePrice ? effectivePkgPrice + (addGuests * ADDITIONAL_GUEST_RATE) + extraMenuCost + t.transportFee : 0;
   return {
     name: opt?.value || '',
     basePrice,
+    effectivePkgPrice,
     basePax,
+    customPax: hasValidCustomPax ? parsedCustomPax : null,
+    subtractedPax,
+    perHeadRate,
+    paxDeduction,
+    totalEventPax,
     menuLimit,
     dessertLimit,
     addGuests,
@@ -1445,6 +1495,15 @@ function getSelectedPackageDetails() {
     transportFee: t.transportFee,
     adjustedPrice
   };
+}
+function checkEventPaxField() {
+  const input = document.getElementById('event-pax');
+  if (!input) return true;
+  const raw = String(input.value || '').trim();
+  const v = Number(raw);
+  let text = '';
+  if (raw !== '' && (!Number.isInteger(v) || v < 1)) text = 'Enter a whole number of at least 1 person (or leave blank).';
+  return fieldMsg('event-pax', 'event-pax-msg', text);
 }
 function checkGuests() {
   const input = document.getElementById('additional-guests');
@@ -1509,6 +1568,34 @@ function checkEventDate() {
 function updateCustomerPricing() {
   updateTransportPreview();
   const info = getSelectedPackageDetails();
+  const addInput = document.getElementById('additional-guests');
+  const addHint = document.getElementById('additional-guests-hint');
+  const paxHint = document.getElementById('event-pax-hint');
+  if (addInput) {
+    const reduced = info.subtractedPax > 0;
+    addInput.disabled = reduced;
+    if (reduced) addInput.value = '';
+    if (addHint) {
+      addHint.textContent = reduced
+        ? `Disabled while custom event pax (${info.customPax}) is below package capacity (${info.basePax} pax).`
+        : 'Included package capacity is covered. Enter only extra guests beyond the package.';
+    }
+  }
+  if (paxHint) {
+    if (!info.basePrice || !info.basePax) {
+      paxHint.style.color = 'var(--muted)';
+      paxHint.textContent = 'Select a package above, or enter your desired number of persons to auto-adjust pricing.';
+    } else if (info.subtractedPax > 0) {
+      paxHint.style.color = '#1e6b34';
+      paxHint.innerHTML = `<strong>${info.customPax} persons:</strong> Subtracted <strong>${info.subtractedPax}</strong> persons &times; &#8369;${Math.round(info.perHeadRate).toLocaleString('en-PH')}/pax = <strong>&minus;&#8369;${info.paxDeduction.toLocaleString('en-PH')}</strong> (Adjusted package: <strong>&#8369;${info.effectivePkgPrice.toLocaleString('en-PH')}</strong>)`;
+    } else if (info.customPax && info.customPax > info.basePax) {
+      paxHint.style.color = '#92400e';
+      paxHint.innerHTML = `<strong>${info.customPax} persons:</strong> Base ${info.basePax} pax + <strong>${info.addGuests}</strong> additional guests (&times; &#8369;350 = +&#8369;${(info.addGuests * ADDITIONAL_GUEST_RATE).toLocaleString('en-PH')}).`;
+    } else {
+      paxHint.style.color = 'var(--muted)';
+      paxHint.textContent = `Package offer covers ${info.basePax} persons (₱${Math.round(info.perHeadRate).toLocaleString('en-PH')}/person). Enter fewer (e.g. 37) to auto-subtract unused heads.`;
+    }
+  }
   updateAmountToPay();
   if (!info.basePrice) {
     payInfoBox.style.display = 'none';
@@ -1516,12 +1603,17 @@ function updateCustomerPricing() {
   }
   payInfoBox.style.display = 'flex';
   const notes = [`Transport \u20b1${info.transportFee.toLocaleString('en-PH')}`];
+  if (info.subtractedPax > 0) notes.unshift(`\u2212\u20b1${info.paxDeduction.toLocaleString('en-PH')} for ${info.subtractedPax} fewer pax`);
   if (info.addGuests > 0) notes.push(`${info.addGuests} extra guests \u00d7 \u20b1350`);
   if (info.extraMenus > 0) notes.push(`${info.extraMenus} extra dish(es) +\u20b1${info.extraMenuCost.toLocaleString('en-PH')}`);
-  const extraLabel = ` (Base \u20b1${info.basePrice.toLocaleString('en-PH')} + ${notes.join(' + ')})`;
+  const pkgLabel = info.subtractedPax > 0
+    ? `Adjusted Pkg \u20b1${info.effectivePkgPrice.toLocaleString('en-PH')} (from \u20b1${info.basePrice.toLocaleString('en-PH')})`
+    : `Base \u20b1${info.basePrice.toLocaleString('en-PH')}`;
+  const extraLabel = ` (${pkgLabel}; ${notes.join(' + ')})`;
   totalPriceEl.textContent = 'Total Price: \u20b1' + info.adjustedPrice.toLocaleString('en-PH') + extraLabel;
   downPayEl.textContent    = 'Down Payment (20%): \u20b1' + Math.round(info.adjustedPrice * 0.2).toLocaleString('en-PH');
 }
+document.getElementById('event-pax')?.addEventListener('input', () => { checkEventPaxField(); updateCustomerPricing(); });
 document.getElementById('additional-guests').addEventListener('input', () => { checkGuests(); updateCustomerPricing(); });
 document.getElementById('distance-km').addEventListener('input', () => {
   window._custManualDistance = true;
@@ -1611,6 +1703,18 @@ function escHtml(value) {
 let custPinMap = null;
 let custVenueMarker = null;
 let custRouteLine = null;
+let custMapSearchTimer = null;
+
+function toggleManualDistanceEdit() {
+  const el = document.getElementById('distance-km');
+  const btn = document.getElementById('cust-manual-dist-btn');
+  if (!el) return;
+  const locked = el.readOnly;
+  el.readOnly = !locked;
+  el.style.background = locked ? '#fff' : '#f9f6ef';
+  if (btn) btn.textContent = locked ? 'Lock to map auto-calc' : 'Adjust manually';
+  if (locked) el.focus();
+}
 
 function formatPhPinAddress(geo, lat, lng) {
   const a = (geo && geo.address) || {};
@@ -1625,7 +1729,25 @@ function formatPhPinAddress(geo, lat, lng) {
   if (prov && prov.toLowerCase() !== city.toLowerCase()) parts.push(prov);
   if (parts.length >= 2) return parts.join(', ').slice(0, 190);
   if (geo && geo.display_name) return String(geo.display_name).split(',').slice(0, 4).join(',').trim().slice(0, 190);
-  return `Pinned Venue (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+  return `Brgy. Pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+}
+
+function drawRouteOnPinMap(lat, lng, routeLatLngs) {
+  if (!custPinMap || typeof L === 'undefined') return;
+  const pts = Array.isArray(routeLatLngs) && routeLatLngs.length >= 2
+    ? routeLatLngs
+    : [[CAINTA_BASE_COORDS.lat, CAINTA_BASE_COORDS.lng], [lat, lng]];
+  const isDriving = Array.isArray(routeLatLngs) && routeLatLngs.length >= 2;
+  if (custRouteLine) custPinMap.removeLayer(custRouteLine);
+  custRouteLine = L.polyline(pts, {
+    color: isDriving ? '#1e6b34' : '#92400e',
+    weight: isDriving ? 4 : 3,
+    dashArray: isDriving ? null : '6 6',
+    opacity: 0.9
+  }).addTo(custPinMap);
+  try {
+    custPinMap.fitBounds(custRouteLine.getBounds(), { padding: [36, 36], maxZoom: 14 });
+  } catch (e) {}
 }
 
 async function applyPinnedVenueCoords(lat, lng, options = {}) {
@@ -1645,24 +1767,12 @@ async function applyPinnedVenueCoords(lat, lng, options = {}) {
     } else {
       custVenueMarker.setLatLng([window._custVenueLat, window._custVenueLng]);
     }
-    custVenueMarker.bindPopup('<strong>Event Venue Pin</strong><br>' + (document.getElementById('address')?.value || 'Selected location')).openPopup();
-    if (custRouteLine) {
-      custRouteLine.setLatLngs([[CAINTA_BASE_COORDS.lat, CAINTA_BASE_COORDS.lng], [window._custVenueLat, window._custVenueLng]]);
-    } else {
-      custRouteLine = L.polyline([[CAINTA_BASE_COORDS.lat, CAINTA_BASE_COORDS.lng], [window._custVenueLat, window._custVenueLng]], {
-        color: '#92400e', weight: 3, dashArray: '6 6', opacity: 0.85
-      }).addTo(custPinMap);
-    }
-    if (!options.skipFit) {
-      try {
-        custPinMap.fitBounds([[CAINTA_BASE_COORDS.lat, CAINTA_BASE_COORDS.lng], [window._custVenueLat, window._custVenueLng]], { padding: [36, 36], maxZoom: 14 });
-      } catch (e) {}
-    }
+    drawRouteOnPinMap(window._custVenueLat, window._custVenueLng, null);
   }
 
   const statusEl = document.getElementById('cust-pin-status');
   if (statusEl) {
-    statusEl.textContent = `Pinned coordinates: ${window._custVenueLat}, ${window._custVenueLng} (Computing van route from Brgy. San Juan, Cainta...)`;
+    statusEl.textContent = `Pinned (${window._custVenueLat}, ${window._custVenueLng}) — Calculating real road distance & van fuel fee from 09 Track n Field...`;
   }
 
   if (options.reverseGeocode) {
@@ -1672,40 +1782,115 @@ async function applyPinnedVenueCoords(lat, lng, options = {}) {
         const geo = await rev.json().catch(() => null);
         const formatted = formatPhPinAddress(geo, window._custVenueLat, window._custVenueLng);
         const addrInput = document.getElementById('address');
-        if (addrInput && formatted) addrInput.value = formatted;
+        if (addrInput && formatted) {
+          addrInput.value = formatted;
+          const searchEl = document.getElementById('cust-map-search');
+          if (searchEl) searchEl.value = formatted;
+        }
       }
     } catch (e) {}
   }
 
   window._custManualDistance = false;
   await checkAddress();
+  if (custVenueMarker) {
+    const t = getTransportDetails();
+    custVenueMarker.bindPopup(`<strong>Your Event Venue</strong><br>${escHtml(document.getElementById('address')?.value || 'Selected location')}<br><strong>${t.distanceKm} km</strong> &middot; Van Fee: <strong>₱${t.transportFee.toLocaleString('en-PH')}</strong>`).openPopup();
+  }
   if (statusEl && window._custVenueLat != null) {
     const t = getTransportDetails();
-    statusEl.textContent = `Pinned: ${window._custVenueLat}, ${window._custVenueLng} · ${t.distanceKm} km from Base (₱${t.transportFee.toLocaleString('en-PH')} van transport fee)`;
+    statusEl.innerHTML = `<span style="color:#1e6b34">&#10003; Pinned (${window._custVenueLat}, ${window._custVenueLng})</span> &middot; <strong>${t.distanceKm} km</strong> one-way (${t.roundTripKm} km round-trip) &middot; Van Transport: <strong>&#8369;${t.transportFee.toLocaleString('en-PH')}</strong>`;
   }
 }
 
-async function locateTypedAddressOnMap() {
+async function searchPinLocation() {
+  const searchEl = document.getElementById('cust-map-search');
   const addrInput = document.getElementById('address');
+  const sugBox = document.getElementById('cust-map-suggestions');
+  if (sugBox) sugBox.style.display = 'none';
+  const query = String(searchEl?.value || addrInput?.value || '').trim();
   const statusEl = document.getElementById('cust-pin-status');
-  const raw = String(addrInput?.value || '').trim();
-  if (!raw) {
-    if (statusEl) statusEl.textContent = 'Type a venue address first, then click Locate Typed Address.';
+  if (!query) {
+    if (statusEl) statusEl.textContent = 'Enter a venue, barangay, city, or landmark in the search box above (e.g. Tanay, Rizal).';
     return;
   }
-  if (statusEl) statusEl.textContent = 'Searching address across the Philippines...';
+  if (statusEl) statusEl.textContent = `Searching "${query}" in the Philippines...`;
   try {
-    const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&countrycodes=ph&limit=1&q=${encodeURIComponent(raw)}`);
+    const res = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=ph&limit=1&q=${encodeURIComponent(query)}`);
     const hits = res && res.ok ? await res.json().catch(() => []) : [];
     if (Array.isArray(hits) && hits[0] && hits[0].lat != null && hits[0].lon != null) {
+      const formatted = formatPhPinAddress(hits[0], Number(hits[0].lat), Number(hits[0].lon));
+      if (addrInput) addrInput.value = formatted;
       await applyPinnedVenueCoords(Number(hits[0].lat), Number(hits[0].lon), { reverseGeocode: false });
     } else {
-      if (statusEl) statusEl.textContent = 'Could not pinpoint exact street on map — computing fee from address lookup instead.';
+      if (statusEl) statusEl.textContent = 'No exact map match found — try clicking the area on the map or enter a complete barangay & city.';
+      if (addrInput && !addrInput.value.trim()) addrInput.value = query;
       await checkAddress();
     }
   } catch (e) {
     await checkAddress();
   }
+}
+
+function useMyCurrentLocationPin() {
+  const statusEl = document.getElementById('cust-pin-status');
+  if (!navigator.geolocation) {
+    if (statusEl) statusEl.textContent = 'GPS location is not supported by your browser. Click the map or search instead.';
+    return;
+  }
+  if (statusEl) statusEl.textContent = 'Detecting your current location...';
+  navigator.geolocation.getCurrentPosition(
+    (pos) => applyPinnedVenueCoords(pos.coords.latitude, pos.coords.longitude, { reverseGeocode: true }),
+    () => { if (statusEl) statusEl.textContent = 'Could not access device location — please search or click on the map.'; },
+    { enableHighAccuracy: true, timeout: 8000 }
+  );
+}
+
+document.getElementById('cust-map-search')?.addEventListener('input', (e) => {
+  const q = String(e.target.value || '').trim();
+  const sugBox = document.getElementById('cust-map-suggestions');
+  if (!sugBox) return;
+  clearTimeout(custMapSearchTimer);
+  if (q.length < 3) {
+    sugBox.style.display = 'none';
+    sugBox.innerHTML = '';
+    return;
+  }
+  custMapSearchTimer = setTimeout(async () => {
+    try {
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=ph&limit=5&q=${encodeURIComponent(q)}`);
+      const hits = res && res.ok ? await res.json().catch(() => []) : [];
+      if (!Array.isArray(hits) || !hits.length) {
+        sugBox.style.display = 'none';
+        return;
+      }
+      sugBox.innerHTML = hits.map((h, i) => `
+        <button type="button" data-idx="${i}" style="display:block;width:100%;text-align:left;padding:8px 12px;border:0;border-bottom:1px solid #f0e6d2;background:#fff;cursor:pointer;font-size:12.5px;color:#3d2d17">
+          &#128205; ${escHtml(h.display_name || '')}
+        </button>`).join('');
+      sugBox.style.display = 'block';
+      sugBox.querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const hit = hits[Number(btn.dataset.idx)];
+          sugBox.style.display = 'none';
+          const formatted = formatPhPinAddress(hit, Number(hit.lat), Number(hit.lon));
+          const addrInput = document.getElementById('address');
+          if (addrInput) addrInput.value = formatted;
+          e.target.value = formatted;
+          applyPinnedVenueCoords(Number(hit.lat), Number(hit.lon), { reverseGeocode: false });
+        });
+      });
+    } catch (err) {
+      sugBox.style.display = 'none';
+    }
+  }, 420);
+});
+
+async function locateTypedAddressOnMap() {
+  const addrInput = document.getElementById('address');
+  const searchEl = document.getElementById('cust-map-search');
+  if (searchEl && addrInput?.value) searchEl.value = addrInput.value;
+  return searchPinLocation();
 }
 
 function resetVenueMapPin() {
@@ -1717,7 +1902,7 @@ function resetVenueMapPin() {
     custPinMap.setView([CAINTA_BASE_COORDS.lat, CAINTA_BASE_COORDS.lng], 11);
   }
   const statusEl = document.getElementById('cust-pin-status');
-  if (statusEl) statusEl.textContent = 'Pin cleared — centered on Nard\'s Catering Base (09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal).';
+  if (statusEl) statusEl.textContent = 'Pin cleared — centered on Base: 09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal.';
 }
 
 function initCustomerPinMap() {
@@ -1741,15 +1926,6 @@ function initCustomerPinMap() {
   } catch (e) {}
 }
 
-function toggleCustMapPreview() {
-  const frameWrap = document.getElementById('cust-gmaps-frame-wrap');
-  const btn = document.getElementById('cust-gmaps-toggle-btn');
-  if (!frameWrap) return;
-  const open = frameWrap.style.display === 'none';
-  frameWrap.style.display = open ? 'block' : 'none';
-  if (btn) btn.textContent = open ? 'Hide Map Preview' : 'Google Maps Preview';
-}
-
 function updateAddressMapBox(rawAddr, result) {
   const box = document.getElementById('address-gmaps-box');
   if (!box) return;
@@ -1762,27 +1938,30 @@ function updateAddressMapBox(rawAddr, result) {
   const pinLat = result.lat ?? window._custVenueLat;
   const pinLng = result.lon ?? window._custVenueLng;
   const routeUrl = result.googleMapsUrl || buildCustGoogleMapsUrl(addr, pinLat, pinLng);
-  const embedTarget = (Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng)))
-    ? `${Number(pinLat).toFixed(6)},${Number(pinLng).toFixed(6)}`
-    : addr;
-  const embedSrc = `https://maps.google.com/maps?q=${encodeURIComponent(embedTarget)}&t=&z=14&ie=UTF8&iwloc=&output=embed`;
-  const distText = typeof result.distanceKm === 'number'
-    ? `${result.distanceKm} km from Brgy. San Juan, Cainta`
-    : 'Route from Brgy. San Juan, Cainta';
-  const feeText = typeof result.transportFee === 'number'
-    ? ` · Van Fee: ₱${Number(result.transportFee).toLocaleString('en-PH')}`
-    : '';
+  const km = Number(result.distanceKm || 0);
+  const roundKm = Number(result.roundTripKm || (km * 2));
+  const excessKm = Number(result.excessKm || Math.max(0, Math.round((km - CAINTA_FREE_KM) * 10) / 10));
+  const excessFee = Number(result.excessFee || Math.round(excessKm * EXCESS_KM_RATE));
+  const totalFee = Number(result.transportFee || (CAINTA_BASE_FEE + excessFee));
+  const fuelEst = Number(result.roundTripFuelEstimate || Math.round((roundKm / VAN_KM_PER_LITER) * VAN_FUEL_PER_LITER));
+  const durNote = result.durationMinutes ? ` (~${result.durationMinutes} min drive)` : '';
+  const sourceBadge = result.distanceSource === 'map-driving-route'
+    ? '<span style="background:#dcfce7;color:#166534;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700">Exact Road Route</span>'
+    : '<span style="background:#fef3c7;color:#92400e;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700">Estimated Route</span>';
+
   box.style.display = 'block';
   box.innerHTML = `
-    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:#f8f4ec;border:1px solid #e2d2b4;font-size:12.5px;color:#4a371c">
-      <span>&#128205; <strong>Maps Route Linked:</strong> ${escHtml(distText + feeText)}</span>
-      <span style="display:flex;gap:8px;align-items:center">
-        <a href="${escHtml(routeUrl)}" target="_blank" rel="noopener noreferrer" style="color:#92400e;font-weight:700;text-decoration:underline">Google Maps Route &#8599;</a>
-        <button type="button" id="cust-gmaps-toggle-btn" onclick="toggleCustMapPreview()" style="padding:3px 9px;border-radius:6px;border:1px solid #d4b886;background:#fff;color:#5a3e1b;font-size:12px;font-weight:600;cursor:pointer">Google Maps Preview</button>
-      </span>
-    </div>
-    <div id="cust-gmaps-frame-wrap" style="display:none;margin-top:8px;border-radius:10px;overflow:hidden;border:1px solid #e2d2b4">
-      <iframe src="${embedSrc}" width="100%" height="210" style="border:0;display:block" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Google Maps Venue Preview"></iframe>
+    <div style="padding:10px 12px;border-radius:10px;background:#faf5ea;border:1px solid #dcc79e;font-size:12.5px;color:#3d2d17;line-height:1.6">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px">
+        <span><strong>&#128666; Van Route Breakdown</strong> ${sourceBadge}</span>
+        <a href="${escHtml(routeUrl)}" target="_blank" rel="noopener noreferrer" style="padding:4px 10px;border-radius:7px;background:#3A2D1A;color:#fff;font-size:12px;font-weight:600;text-decoration:none">Open in Google Maps &#8599;</a>
+      </div>
+      <div><strong>From:</strong> 09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta</div>
+      <div><strong>Distance:</strong> ${km} km one-way (${roundKm} km round-trip)${escHtml(durNote)}</div>
+      <div style="margin-top:4px;padding-top:5px;border-top:1px dashed #dfc99f">
+        <strong>Calculation:</strong> &#8369;500 base (first 20 km)${excessKm > 0 ? ` + ${excessKm} excess km &times; &#8369;25/km (+&#8369;${excessFee.toLocaleString('en-PH')}, incl. ~&#8369;${fuelEst.toLocaleString('en-PH')} est. van gas @ &#8369;65/L)` : ' — within free 20 km radius'}
+        = <strong style="color:#1e6b34;font-size:13.5px">&#8369;${totalFee.toLocaleString('en-PH')} Total</strong>
+      </div>
     </div>`;
 }
 
@@ -1812,8 +1991,12 @@ async function checkAddress() {
     if (result.valid && typeof result.distanceKm === 'number') {
       window._estimatedDistanceKm = Number(result.estimatedDistanceKm ?? result.distanceKm) || 0;
       if (distInput) distInput.value = result.distanceKm;
-      if (result.lat != null && result.lon != null && window._custVenueLat === null) {
-        applyPinnedVenueCoords(result.lat, result.lon, { reverseGeocode: false, skipFit: false });
+      if (result.lat != null && result.lon != null) {
+        if (window._custVenueLat === null) {
+          applyPinnedVenueCoords(result.lat, result.lon, { reverseGeocode: false, skipFit: false });
+        } else {
+          drawRouteOnPinMap(Number(result.lat), Number(result.lon), result.routeLatLngs);
+        }
       }
       updateCustomerPricing();
     }
@@ -2932,6 +3115,11 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
     resetBtn();
     return;
   }
+  if (!checkEventPaxField()) {
+    await showPopup('error', 'Invalid guest count', document.getElementById('event-pax-msg')?.textContent || 'Enter a whole number of at least 1 person.');
+    resetBtn();
+    return;
+  }
   if (!(await checkAddress())) {
     await showPopup('error', 'Invalid venue address', document.getElementById('address-msg').textContent || 'Please enter a valid address in the Philippines.');
     resetBtn();
@@ -2947,6 +3135,9 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
   const menuSummaryLine = finalPkgInfo.menuLimit === 0
     ? `All Main Courses & ${dessertLine}`
     : `${finalPkgInfo.chosenMainDishes.join(', ')} | ${dessertLine}${finalPkgInfo.extraMenus > 0 ? ` (+${finalPkgInfo.extraMenus} extra = +₱${finalPkgInfo.extraMenuCost.toLocaleString('en-PH')})` : ''}`;
+  const paxSummaryLine = finalPkgInfo.subtractedPax > 0
+    ? `${finalPkgInfo.totalEventPax} pax (−${finalPkgInfo.subtractedPax} pax = −₱${finalPkgInfo.paxDeduction.toLocaleString('en-PH')} → ₱${finalPkgInfo.effectivePkgPrice.toLocaleString('en-PH')})`
+    : `${finalPkgInfo.totalEventPax} pax${finalPkgInfo.addGuests > 0 ? ` (+${finalPkgInfo.addGuests} extra guests)` : ''}`;
   const transportConfirmNote = finalPkgInfo.excessKm > 0
     ? `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm} km from Brgy. San Juan, Cainta \u2014 \u20b1500 base + ${finalPkgInfo.excessKm} excess km \u00d7 \u20b125/km van gas & dispatch)`
     : `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm > 0 ? finalPkgInfo.distanceKm + ' km from Brgy. San Juan, Cainta \u2014 ' : ''}within 20 km base)`;
@@ -2956,7 +3147,7 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
     html: `<div style="text-align:left;line-height:1.9">
       <div><strong>Name:</strong> ${escHtml(data.clientName)}</div>
       <div><strong>Event:</strong> ${escHtml(data.eventType)}</div>
-      <div><strong>Package:</strong> ${escHtml(data.package)}${finalPkgInfo.addGuests > 0 ? ` (+${finalPkgInfo.addGuests} additional guests)` : ''}</div>
+      <div><strong>Package:</strong> ${escHtml(data.package)} &mdash; ${escHtml(paxSummaryLine)}</div>
       <div><strong>Selected Menu:</strong> ${escHtml(menuSummaryLine)}</div>
       <div><strong>Transport Fee:</strong> ${escHtml(transportConfirmNote)}</div>
       <div><strong>Total Amount (incl. Transport):</strong> \u20b1${pkgPrice.toLocaleString('en-PH')}</div>
@@ -2977,6 +3168,11 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
   }
   const formData = new FormData();
   Object.entries(data).forEach(([k, v]) => formData.append(k, v));
+  formData.append('guests', String(finalPkgInfo.totalEventPax));
+  if (finalPkgInfo.customPax != null) {
+    formData.append('customPax', String(finalPkgInfo.customPax));
+  }
+  formData.append('additionalGuests', String(finalPkgInfo.addGuests));
   formData.append('distanceKm', String(finalPkgInfo.distanceKm));
   if (Number.isFinite(Number(window._custVenueLat)) && Number.isFinite(Number(window._custVenueLng)) && window._custVenueLat !== null) {
     formData.append('venueLat', String(window._custVenueLat));

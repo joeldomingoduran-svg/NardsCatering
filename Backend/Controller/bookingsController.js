@@ -15,6 +15,51 @@ const CAINTA_BASE_TRANSPORT_FEE = 500;
 const CAINTA_FREE_DISTANCE_KM = 20;
 const TRANSPORT_EXCESS_KM_RATE = 25;
 
+function computePackageGuestPricing(pkgPriceRaw, basePaxRaw, customPaxRaw, addGuestsRaw) {
+  const pkgPrice = Math.max(0, Number(pkgPriceRaw) || 0);
+  const basePax = Math.max(0, Math.trunc(Number(basePaxRaw) || 0));
+  const addGuestsInput = Math.max(0, Math.trunc(Number(addGuestsRaw) || 0));
+  const hasCustomPax = customPaxRaw !== undefined && customPaxRaw !== null && String(customPaxRaw).trim() !== '' && Number(customPaxRaw) >= 1;
+  const customPax = hasCustomPax ? Math.max(1, Math.trunc(Number(customPaxRaw))) : null;
+
+  if (hasCustomPax && basePax > 0 && customPax < basePax) {
+    const perHeadRate = pkgPrice / basePax;
+    const subtractedPax = basePax - customPax;
+    const deductionAmount = Math.round(subtractedPax * perHeadRate);
+    const adjustedPkgPrice = Math.max(0, pkgPrice - deductionAmount);
+    return {
+      basePax,
+      customPax,
+      subtractedPax,
+      perHeadRate,
+      deductionAmount,
+      adjustedPkgPrice,
+      effectiveAddGuests: 0,
+      addGuestsCost: 0,
+      totalGuests: customPax
+    };
+  }
+
+  const extraFromCustom = (hasCustomPax && basePax > 0 && customPax > basePax && addGuestsInput === 0)
+    ? (customPax - basePax)
+    : 0;
+  const effectiveAddGuests = addGuestsInput + extraFromCustom;
+  const addGuestsCost = effectiveAddGuests * ADDITIONAL_GUEST_RATE;
+  const totalGuests = basePax > 0 ? (basePax + effectiveAddGuests) : (customPax || effectiveAddGuests);
+  return {
+    basePax,
+    customPax,
+    subtractedPax: 0,
+    perHeadRate: basePax > 0 ? (pkgPrice / basePax) : 0,
+    deductionAmount: 0,
+    adjustedPkgPrice: pkgPrice,
+    effectiveAddGuests,
+    addGuestsCost,
+    totalGuests
+  };
+}
+exports.computePackageGuestPricing = computePackageGuestPricing;
+
 function resolveTransportMeta(address, rawDistanceKm, enforceFloor = true) {
   const hasExplicit = rawDistanceKm !== undefined && rawDistanceKm !== null && String(rawDistanceKm).trim() !== '';
   if (typeof calculateTransportFeeFromAddress === 'function') {
@@ -216,7 +261,7 @@ exports.getAllBookings = async (req, res) => {
 
 exports.createBooking = async (req, res) => {
   try {
-    const { clientName, address, eventType, package: eventPackage, eventDate, eventTime, phone, email, guests, additionalGuests, selectedMenus, selectedDesserts, notes, paymentOption, gcashRef, additionalRequest, additionalCost, distanceKm } = req.body;
+    const { clientName, address, eventType, package: eventPackage, eventDate, eventTime, phone, email, guests, additionalGuests, customPax, selectedMenus, selectedDesserts, notes, paymentOption, gcashRef, additionalRequest, additionalCost, distanceKm } = req.body;
     if (!clientName || !address || !eventType || !eventPackage || !eventDate || !phone) {
       return res.status(400).json({ error: "All fields are required" });
     }
@@ -255,8 +300,10 @@ exports.createBooking = async (req, res) => {
     // Multipart requests come from the customer form; admin JSON requests skip payment.
     let amountDue = null, proofPath = null, refValue = null, optionValue = null;
     let totalGuestsToStore = Number(guests) || addGuestsCount || 0;
+    let effectiveAddGuestsToStore = addGuestsCount;
     let extraMenuCost = 0;
     let selectedMenusText = null;
+    let multipartTransportMeta = null;
     if (req.is('multipart/form-data')) {
       const advisory = await readAdvisoryFlag();
       if (advisory.active) {
@@ -421,7 +468,7 @@ exports.createBooking = async (req, res) => {
         emailMenuSummary = `Main: ${storedMains.join(', ')} | Desserts: ${finalDesserts.join(', ')}${extraMenuCost > 0 ? ` (Extra +₱${extraMenuCost.toLocaleString('en-PH')})` : ''}`;
       } catch (e) {}
 
-      const transportMeta = typeof resolveAddressWithMaps === 'function'
+      multipartTransportMeta = typeof resolveAddressWithMaps === 'function'
         ? await resolveAddressWithMaps(address, distanceKm, {
             enforceFloor: !req.internalBooking,
             lat: req.body?.venueLat,
@@ -429,10 +476,12 @@ exports.createBooking = async (req, res) => {
             preferPinCoords: true
           })
         : resolveTransportMeta(address, distanceKm, !req.internalBooking);
-      const transportFee = transportMeta ? transportMeta.transportFee : 0;
+      const transportFee = multipartTransportMeta ? multipartTransportMeta.transportFee : 0;
       const basePax = Number(pkgRows[0].max_guests) || Number(pkgRows[0].min_guests) || 0;
-      totalGuestsToStore = basePax > 0 ? (basePax + addGuestsCount) : (Number(guests) || addGuestsCount);
-      const price = Number(pkgRows[0].price) + (addGuestsCount * ADDITIONAL_GUEST_RATE) + extraMenuCost + transportFee;
+      const guestPricing = computePackageGuestPricing(pkgRows[0].price, basePax, customPax, addGuestsCount);
+      totalGuestsToStore = guestPricing.totalGuests || totalGuestsToStore;
+      effectiveAddGuestsToStore = guestPricing.effectiveAddGuests;
+      const price = guestPricing.adjustedPkgPrice + guestPricing.addGuestsCost + extraMenuCost + transportFee;
       amountDue = paymentOption === 'down' ? Math.round(price * 20) / 100 : price;
       optionValue = paymentOption;
       refValue = hasRef ? String(gcashRef).trim() : null;
@@ -441,9 +490,14 @@ exports.createBooking = async (req, res) => {
       req._emailMenuSummary = emailMenuSummary;
     }
 
-    const transportMeta = typeof resolveAddressWithMaps === 'function'
-      ? await resolveAddressWithMaps(address, distanceKm, { enforceFloor: !req.internalBooking })
-      : resolveTransportMeta(address, distanceKm, !req.internalBooking);
+    const transportMeta = multipartTransportMeta || (typeof resolveAddressWithMaps === 'function'
+      ? await resolveAddressWithMaps(address, distanceKm, {
+          enforceFloor: !req.internalBooking,
+          lat: req.body?.venueLat,
+          lng: req.body?.venueLng,
+          preferPinCoords: true
+        })
+      : resolveTransportMeta(address, distanceKm, !req.internalBooking));
     const awaitingPayment = Boolean(optionValue) && !proofPath;
     const deadlineSql = awaitingPayment ? 'DATE_ADD(NOW(), INTERVAL 24 HOUR)' : 'NULL';
     const [result] = await pool.query(
@@ -451,8 +505,8 @@ exports.createBooking = async (req, res) => {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${deadlineSql}, ?, ?, ?, ?)`,
       [clientName, address, eventType, eventPackage, eventDate, validTime(eventTime), phone, email || null, totalGuestsToStore, "pending", notes || null, optionValue, amountDue, refValue, proofPath, optionValue ? new Date() : null, optionValue ? TERMS_VERSION : null, req.internalBooking ? String(additionalRequest || '') || null : (req._extraMenuSummary || (extraMenuCost > 0 ? `Extra menu selections (+₱${extraMenuCost.toLocaleString('en-PH')})` : null)), req.internalBooking ? Number(additionalCost || 0) : extraMenuCost]
     );
-    if (addGuestsCount > 0) {
-      try { await pool.query('UPDATE Bookings SET additional_guests = ? WHERE id = ?', [addGuestsCount, result.insertId]); } catch (e) {}
+    if (effectiveAddGuestsToStore > 0) {
+      try { await pool.query('UPDATE Bookings SET additional_guests = ? WHERE id = ?', [effectiveAddGuestsToStore, result.insertId]); } catch (e) {}
     }
     if (selectedMenusText) {
       try { await pool.query('UPDATE Bookings SET selected_menus = ? WHERE id = ?', [selectedMenusText, result.insertId]); } catch (e) {}
@@ -470,7 +524,7 @@ exports.createBooking = async (req, res) => {
       packageName: eventPackage,
       eventDate,
       eventTime: validTime(eventTime) ? String(eventTime).slice(0, 5) : '',
-      guests: guests || 0,
+      guests: totalGuestsToStore || guests || 0,
       paymentOption: optionValue,
       amountDue,
       distanceKm: transportMeta ? transportMeta.distanceKm : 0,
