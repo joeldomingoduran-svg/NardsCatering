@@ -272,15 +272,31 @@ function looksLikeGibberish(word) {
   return badPairs >= 2;
 }
 
-function validatePhilippineAddress(value) {
+function validatePhilippineAddress(value, options = {}) {
   const raw = String(value || '').trim().replace(/\s+/g, ' ');
   const fail = (message) => ({ valid: false, message });
+  const hasValidMapPin = Boolean(options && isPhilippineCoord(options.lat, options.lng));
 
-  if (raw.length < 10 || raw.length > 200) return fail('Enter the complete venue address (street/barangay, city, province).');
+  if (raw.length < (hasValidMapPin ? 5 : 10) || raw.length > 200) {
+    return fail('Enter the complete venue address (street/barangay, city, province).');
+  }
   if (!/^[\p{L}\p{N}\s,.\-#/'()&]+$/u.test(raw)) return fail('The address contains invalid characters.');
 
   const full = normalize(raw);
   if (FOREIGN.some((f) => hasPhrase(full, f))) return fail('The venue must be located in the Philippines.');
+
+  const fullTokens = full.split(' ').filter(Boolean);
+  if (fullTokens.some((t) => FAKE_WORDS.has(t))) return fail('The address looks invalid. Please enter the real venue address.');
+  if (fullTokens.some(looksLikeGibberish)) return fail('The address looks invalid. Please enter a real street, barangay or venue name.');
+
+  if (hasValidMapPin) {
+    return {
+      valid: true,
+      message: '',
+      ...calculateTransportFeeFromAddress(raw),
+      ...buildGoogleMapsLinks(raw, options.lat, options.lng)
+    };
+  }
 
   // With several comma-separated parts, the city/province cannot be only the street part.
   const segments = raw.split(',').map(normalize).filter(Boolean);
@@ -292,11 +308,9 @@ function validatePhilippineAddress(value) {
   for (const p of matched) rest = rest.split(` ${p} `).join(' ');
   const tokens = rest.split(' ').filter((t) => t && !['philippines', 'ph', 'city', 'metro', 'barangay'].includes(t));
   if (tokens.length < 2) return fail('Add the street, subdivision or barangay together with the city/province.');
-  if (tokens.some((t) => FAKE_WORDS.has(t))) return fail('The address looks invalid. Please enter the real venue address.');
   if (!rest.split(' ').some((t) => /\d/.test(t) || DETAIL_WORDS.has(t))) {
     return fail('Include a house/lot number or a street, barangay, subdivision or venue name (e.g. 123 Rizal St., Brgy. San Jose).');
   }
-  if (tokens.some(looksLikeGibberish)) return fail('The address looks invalid. Please enter a real street, barangay or venue name.');
 
   return { valid: true, message: '', ...calculateTransportFeeFromAddress(raw), ...buildGoogleMapsLinks(raw) };
 }

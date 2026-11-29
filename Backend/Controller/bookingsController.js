@@ -219,7 +219,10 @@ function validTime(value) {
 }
 
 exports.validateAddress = async (req, res) => {
-  const check = validatePhilippineAddress(req.body?.address);
+  const check = validatePhilippineAddress(req.body?.address, {
+    lat: req.body?.venueLat,
+    lng: req.body?.venueLng
+  });
   if (!check || !check.valid) return res.json(check);
   const feeMeta = typeof resolveAddressWithMaps === 'function'
     ? await resolveAddressWithMaps(req.body?.address, req.body?.distanceKm, {
@@ -275,7 +278,10 @@ exports.createBooking = async (req, res) => {
     if (rawDist !== '' && (!Number.isFinite(Number(rawDist)) || Number(rawDist) < 0)) {
       return res.status(400).json({ error: 'Enter a valid non-negative distance in kilometers.' });
     }
-    const addressCheck = validatePhilippineAddress(address);
+    const addressCheck = validatePhilippineAddress(address, {
+      lat: req.body?.venueLat,
+      lng: req.body?.venueLng
+    });
     if (!addressCheck.valid) return res.status(400).json({ error: addressCheck.message });
     if (email && !isValidEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
     if (eventTime && !isWithinBusinessHours(eventTime)) {
@@ -1148,7 +1154,10 @@ exports.updateBooking = async (req, res) => {
     const extraCost = Math.max(0, Number(additionalCost) || 0);
     const [current] = await pool.query('SELECT address FROM Bookings WHERE id = ?', [req.params.id]);
     if (current.length && current[0].address !== address) {
-      const addressCheck = validatePhilippineAddress(address);
+      const addressCheck = validatePhilippineAddress(address, {
+      lat: req.body?.venueLat,
+      lng: req.body?.venueLng
+    });
       if (!addressCheck.valid) return res.status(400).json({ error: addressCheck.message });
     }
     const [result] = await pool.query(
