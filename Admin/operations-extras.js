@@ -93,7 +93,86 @@
     }
   };
 
-  /* -------------------------------- 1. Booking Completion Conflict / Damage Modal */
+  /* -------------------------------- 1. Booking Deployment & Completion Modals */
+  window.promptConfirmDeploymentAssets = async function (booking) {
+    if (!booking) return { cancelled: true };
+    let assets = [];
+    try {
+      const res = await fetch(apiBase() + '/assets', { cache: 'no-store' });
+      if (res.ok) {
+        const rows = await res.json().catch(function () { return []; });
+        if (Array.isArray(rows)) assets = rows.filter(function (a) { return !Number(a.is_archived); });
+      }
+    } catch (e) {}
+    if (!assets.length && Array.isArray(window.assetsList)) {
+      assets = window.assetsList.filter(function (a) { return !Number(a.is_archived); });
+    }
+    const pkgMatch = Array.isArray(window.packagesList)
+      ? window.packagesList.find(function (p) { return p.name === booking.package; })
+      : null;
+    const pkgDefaults = new Map();
+    if (pkgMatch && Array.isArray(pkgMatch.assets)) {
+      pkgMatch.assets.forEach(function (pa) {
+        pkgDefaults.set(Number(pa.asset_id), Math.max(0, Math.trunc(Number(pa.qty_required) || 0)));
+      });
+    }
+
+    if (!window.Swal) {
+      return { cancelled: false, deployedAssets: [] };
+    }
+    const rowsHtml = assets.length
+      ? '<div style="margin:10px 0;border:1px solid #e6dcc8;border-radius:8px;max-height:300px;overflow-y:auto">' +
+          '<div style="background:#faf6ed;padding:8px 10px;font-size:11.5px;font-weight:700;color:#5a4626;text-transform:uppercase;letter-spacing:.5px">Enter Catering Asset Quantities to Deploy for This Event</div>' +
+          assets.map(function (a) {
+            const avail = Math.max(0, Math.trunc(Number(a.quantity) || 0));
+            const suggested = Math.min(avail, pkgDefaults.get(Number(a.id)) || 0);
+            return '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-top:1px solid #f2eadb;font-size:13px">' +
+              '<div><strong>' + esc(a.name) + '</strong><div style="font-size:11px;color:#706454">' + avail + ' ' + esc(a.unit || 'pcs') + ' available in inventory</div></div>' +
+              '<div style="display:flex;align-items:center;gap:6px"><label style="font-size:11px;color:#666;margin:0">Deploy:</label>' +
+              '<input type="number" class="swal-deploy-asset-qty" data-asset-id="' + esc(a.id) + '" data-avail="' + avail + '" data-name="' + esc(a.name) + '" min="0" max="' + avail + '" value="' + suggested + '" style="width:78px;padding:5px 8px;border:1px solid #d5cfc6;border-radius:6px;text-align:center"></div>' +
+            '</div>';
+          }).join('') +
+        '</div>'
+      : '<p style="font-size:13px;color:#666;margin:8px 0">No active catering assets in inventory yet. You can confirm this booking without deploying assets.</p>';
+
+    const result = await window.Swal.fire({
+      title: 'Confirm Booking & Asset Deployment',
+      width: 560,
+      html:
+        '<div style="text-align:left">' +
+          '<p style="font-size:13px;color:#555;margin:0 0 8px"><strong>' + esc(booking.client) + '</strong> &mdash; ' + esc(booking.event) + ' (' + esc(booking.package || 'No package') + ' &middot; ' + esc(booking.guests || 0) + ' pax)</p>' +
+          rowsHtml +
+          '<p style="font-size:11.5px;color:#706454;margin:6px 0 0">Deployed quantities will be deducted from usable Catering Assets upon confirmation and checked for returns/damages upon completion.</p>' +
+        '</div>',
+      showCancelButton: true,
+      confirmButtonText: 'Confirm Booking & Deploy Assets',
+      cancelButtonText: 'Go Back',
+      confirmButtonColor: '#2563eb',
+      reverseButtons: true,
+      preConfirm: function () {
+        const deployedAssets = [];
+        let errorMsg = '';
+        document.querySelectorAll('.swal-deploy-asset-qty').forEach(function (inp) {
+          const avail = Number(inp.dataset.avail) || 0;
+          const val = Math.trunc(Number(inp.value) || 0);
+          if (val < 0 || val > avail) {
+            errorMsg = (inp.dataset.name || 'Asset') + ' deploy quantity must be between 0 and ' + avail + '.';
+          } else if (val > 0) {
+            deployedAssets.push({ asset_id: Number(inp.dataset.assetId), qty_deployed: val });
+          }
+        });
+        if (errorMsg) {
+          window.Swal.showValidationMessage(errorMsg);
+          return false;
+        }
+        return { deployedAssets: deployedAssets };
+      }
+    });
+    if (!result.isConfirmed || !result.value) return { cancelled: true };
+    return { cancelled: false, deployedAssets: result.value.deployedAssets || [] };
+  };
+
+  /* -------------------------------- Booking Completion Conflict / Damage Modal */
   window.promptCompletionConflicts = async function (booking) {
     if (!booking) return { cancelled: true };
     let dispatchedAssets = [];
@@ -119,27 +198,37 @@
       return { cancelled: false, damagedAssets: [], damageFee: fee, damageFeePaid: fee > 0, conflictNotes: '' };
     }
 
+    const completeCheckHtml = dispatchedAssets.length
+      ? '<div style="margin:0 0 10px;padding:9px 12px;border-radius:8px;border:1px solid #b9dfc4;background:#eef9f1;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
+          '<label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:#155e34;cursor:pointer;margin:0">' +
+            '<input id="swal-assets-complete" type="checkbox" checked> Are all deployed assets complete (No Damages)?' +
+          '</label>' +
+          '<span id="swal-assets-status-tag" style="font-size:11.5px;font-weight:700;color:#155e34">Complete — Full Return</span>' +
+        '</div>'
+      : '';
+
     const assetRowsHtml = dispatchedAssets.length
-      ? '<div style="margin:10px 0 12px;border:1px solid #e6dcc8;border-radius:8px;overflow:hidden">' +
-          '<div style="background:#faf6ed;padding:8px 10px;font-size:11.5px;font-weight:700;color:#5a4626;text-transform:uppercase;letter-spacing:.5px">Dispatched Package Assets — Report Any Damaged Items</div>' +
+      ? '<div style="margin:8px 0 12px;border:1px solid #e6dcc8;border-radius:8px;max-height:240px;overflow-y:auto">' +
+          '<div style="background:#faf6ed;padding:8px 10px;font-size:11.5px;font-weight:700;color:#5a4626;text-transform:uppercase;letter-spacing:.5px">Deployed Assets Check — Verify Return &amp; Damages</div>' +
           dispatchedAssets.map(function (a, i) {
             const req = Math.max(0, Math.trunc(Number(a.qty_required) || 0));
             return '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-top:1px solid #f2eadb;font-size:13px">' +
-              '<div><strong>' + esc(a.name) + '</strong> <small style="color:#776c5d">(' + req + ' ' + esc(a.unit || 'pcs') + ' used)</small>' +
-              '<div class="dmg-preview-line" data-idx="' + i + '" style="font-size:11px;color:#1e6b34">All ' + req + ' return to inventory</div></div>' +
+              '<div><strong>' + esc(a.name) + '</strong> <small style="color:#776c5d">(' + req + ' ' + esc(a.unit || 'pcs') + ' deployed)</small>' +
+              '<div class="dmg-preview-line" data-idx="' + i + '" style="font-size:11px;color:#1e6b34">Complete: all ' + req + ' return to inventory</div></div>' +
               '<div style="display:flex;align-items:center;gap:6px"><label style="font-size:11px;color:#666;margin:0">Damaged:</label>' +
               '<input type="number" class="swal-dmg-asset-qty" data-asset-id="' + esc(a.asset_id) + '" data-req="' + req + '" data-unit="' + esc(a.unit || 'pcs') + '" data-idx="' + i + '" min="0" max="' + req + '" value="0" style="width:72px;padding:5px 8px;border:1px solid #d5cfc6;border-radius:6px;text-align:center"></div>' +
             '</div>';
           }).join('') +
         '</div>'
-      : '<p style="font-size:12.5px;color:#666;margin:0 0 10px">No package assets linked to this booking. Record any conflict notes or additional damage fees below if applicable.</p>';
+      : '<p style="font-size:12.5px;color:#666;margin:0 0 10px">No assets were recorded as deployed for this booking. Record any completion notes or fees below if applicable.</p>';
 
     const result = await window.Swal.fire({
-      title: 'Complete Booking & Return Check',
-      width: 560,
+      title: 'Complete Booking & Asset Return Check',
+      width: 570,
       html:
         '<div style="text-align:left">' +
           '<p style="font-size:13px;color:#555;margin:0 0 10px"><strong>' + esc(booking.client) + '</strong> &mdash; ' + esc(booking.event) + ' (' + esc(booking.package || 'No package') + ')</p>' +
+          completeCheckHtml +
           assetRowsHtml +
           '<div style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end;margin-bottom:10px">' +
             '<div><label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Damage / Conflict Fee (&#8369;)</label>' +
@@ -147,8 +236,8 @@
             '<label style="display:flex;align-items:center;gap:6px;padding:8px 10px;background:#faf6ed;border:1px solid #e6dcc8;border-radius:8px;font-size:12.5px;font-weight:600;cursor:pointer;margin:0">' +
             '<input id="swal-comp-paid" type="checkbox" checked> Paid by Client</label>' +
           '</div>' +
-          '<label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Booking Conflict / Asset Return Notes (optional)</label>' +
-          '<textarea id="swal-comp-notes" rows="2" maxlength="500" placeholder="e.g. 5 tables scratched/broken — client settled replacement fee" style="width:100%;padding:8px 10px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box"></textarea>' +
+          '<label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Asset Return / Damage Notes (optional)</label>' +
+          '<textarea id="swal-comp-notes" rows="2" maxlength="500" placeholder="e.g. All assets complete or 5 tables damaged — client settled fee" style="width:100%;padding:8px 10px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box"></textarea>' +
           '<p style="font-size:11.5px;color:#706454;margin:8px 0 0">Damaged quantities stay out of usable inventory and appear in Damaged Assets. Paid fees are added directly to Sales Monitoring.</p>' +
         '</div>',
       showCancelButton: true,
@@ -156,6 +245,31 @@
       cancelButtonText: 'Go Back',
       confirmButtonColor: '#2d7a3a',
       didOpen: function () {
+        const completeCb = document.getElementById('swal-assets-complete');
+        const statusTag = document.getElementById('swal-assets-status-tag');
+        function refreshCompleteIndicator() {
+          let totalDmg = 0;
+          document.querySelectorAll('.swal-dmg-asset-qty').forEach(function (inp) {
+            totalDmg += Math.max(0, Math.trunc(Number(inp.value) || 0));
+          });
+          if (completeCb) completeCb.checked = totalDmg === 0;
+          if (statusTag) {
+            statusTag.style.color = totalDmg === 0 ? '#155e34' : '#9b1c1c';
+            statusTag.textContent = totalDmg === 0 ? 'Complete — Full Return' : (totalDmg + ' Damaged Item(s)');
+          }
+        }
+        if (completeCb) {
+          completeCb.addEventListener('change', function () {
+            if (completeCb.checked) {
+              document.querySelectorAll('.swal-dmg-asset-qty').forEach(function (inp) {
+                inp.value = '0';
+                inp.dispatchEvent(new Event('input'));
+              });
+              const feeInp = document.getElementById('swal-comp-fee');
+              if (feeInp) feeInp.value = '0';
+            }
+          });
+        }
         document.querySelectorAll('.swal-dmg-asset-qty').forEach(function (inp) {
           inp.addEventListener('input', function () {
             const req = Number(inp.dataset.req) || 0;
@@ -165,9 +279,10 @@
             if (prev) {
               prev.style.color = dmg > 0 ? '#9b1c1c' : '#1e6b34';
               prev.textContent = dmg > 0
-                ? (ret + ' return to usable stock · ' + dmg + ' marked damaged (excluded)')
-                : ('All ' + req + ' return to inventory');
+                ? (ret + ' return complete · ' + dmg + ' damaged (excluded from stock)')
+                : ('Complete: all ' + req + ' return to inventory');
             }
+            refreshCompleteIndicator();
           });
         });
       },
@@ -186,7 +301,7 @@
           if (val > 0) damagedAssets.push({ asset_id: Number(inp.dataset.assetId), damaged_qty: val });
         });
         if (badQty) {
-          window.Swal.showValidationMessage('Damaged quantity cannot exceed the dispatched asset count.');
+          window.Swal.showValidationMessage('Damaged quantity cannot exceed the deployed asset count.');
           return false;
         }
         return {

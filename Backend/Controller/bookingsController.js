@@ -5,14 +5,16 @@ const { notify } = require('../Model/notifications');
 const addressModel = require('../Model/address');
 const validatePhilippineAddress = addressModel.validatePhilippineAddress;
 const calculateTransportFeeFromAddress = addressModel.calculateTransportFeeFromAddress;
+const resolveAddressWithMaps = addressModel.resolveAddressWithMaps;
 const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY || 'sk_missing_key');
 
 const TERMS_VERSION = '2026-10-15';
 const MAX_EVENTS_PER_DAY = 2;
 const ADDITIONAL_GUEST_RATE = 350;
 const CAINTA_BASE_TRANSPORT_FEE = 500;
-const CAINTA_FREE_DISTANCE_KM = 30;
-const TRANSPORT_EXCESS_RATE = 40;
+const CAINTA_FREE_DISTANCE_KM = 20;
+const TRANSPORT_EXCESS_BLOCK_KM = 10;
+const TRANSPORT_EXCESS_BLOCK_FEE = 250;
 
 function resolveTransportMeta(address, rawDistanceKm, enforceFloor = true) {
   const hasExplicit = rawDistanceKm !== undefined && rawDistanceKm !== null && String(rawDistanceKm).trim() !== '';
@@ -22,9 +24,10 @@ function resolveTransportMeta(address, rawDistanceKm, enforceFloor = true) {
   if (hasExplicit) {
     const num = Number(rawDistanceKm);
     const km = Number.isFinite(num) && num >= 0 ? Math.round(num * 10) / 10 : 0;
-    const excessKm = Math.max(0, Math.ceil(km - CAINTA_FREE_DISTANCE_KM));
-    const excessFee = excessKm * TRANSPORT_EXCESS_RATE;
-    return { distanceKm: km, excessKm, excessFee, transportFee: CAINTA_BASE_TRANSPORT_FEE + excessFee };
+    const excessKm = Math.max(0, Math.round((km - CAINTA_FREE_DISTANCE_KM) * 10) / 10);
+    const excessBlocks = excessKm > 0 ? Math.ceil(excessKm / TRANSPORT_EXCESS_BLOCK_KM) : 0;
+    const excessFee = excessBlocks * TRANSPORT_EXCESS_BLOCK_FEE;
+    return { distanceKm: km, excessKm, excessBlocks, excessFee, transportFee: CAINTA_BASE_TRANSPORT_FEE + excessFee };
   }
   return null;
 }
@@ -62,16 +65,14 @@ async function readAdvisoryFlag() {
 }
 
 async function sendBookingOtpFollowUp(email, details, bookingId, awaitingPayment) {
-  if (!email || !process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD) return { sent: false, code: null };
+  if (!email || !process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD) return { sent: false };
   try {
-    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
-    try { await pool.query('UPDATE Bookings SET booking_otp = ? WHERE id = ?', [otpCode, bookingId]); } catch (e) {}
     const { sendBookingFollowUpEmail } = require('../Model/mailer');
-    await sendBookingFollowUpEmail(email, { ...details, bookingId, awaitingPayment }, otpCode);
-    return { sent: true, code: otpCode };
+    await sendBookingFollowUpEmail(email, { ...details, bookingId, awaitingPayment });
+    return { sent: true };
   } catch (err) {
-    console.error('Booking follow-up email failed:', err.message);
-    return { sent: false, code: null };
+    console.error('Booking reminder email failed:', err.message);
+    return { sent: false };
   }
 }
 
@@ -174,10 +175,12 @@ function validTime(value) {
   return m ? `${m[1]}:${m[2]}:00` : null;
 }
 
-exports.validateAddress = (req, res) => {
+exports.validateAddress = async (req, res) => {
   const check = validatePhilippineAddress(req.body?.address);
   if (!check || !check.valid) return res.json(check);
-  const feeMeta = resolveTransportMeta(req.body?.address, req.body?.distanceKm, true);
+  const feeMeta = typeof resolveAddressWithMaps === 'function'
+    ? await resolveAddressWithMaps(req.body?.address, req.body?.distanceKm, { enforceFloor: true })
+    : resolveTransportMeta(req.body?.address, req.body?.distanceKm, true);
   res.json(feeMeta ? { ...check, ...feeMeta } : check);
 };
 
@@ -210,7 +213,7 @@ exports.getAllBookings = async (req, res) => {
 
 exports.createBooking = async (req, res) => {
   try {
-    const { clientName, address, eventType, package: eventPackage, eventDate, eventTime, phone, email, guests, additionalGuests, selectedMenus, notes, paymentOption, gcashRef, additionalRequest, additionalCost, distanceKm } = req.body;
+    const { clientName, address, eventType, package: eventPackage, eventDate, eventTime, phone, email, guests, additionalGuests, selectedMenus, selectedDesserts, notes, paymentOption, gcashRef, additionalRequest, additionalCost, distanceKm } = req.body;
     if (!clientName || !address || !eventType || !eventPackage || !eventDate || !phone) {
       return res.status(400).json({ error: "All fields are required" });
     }
@@ -295,7 +298,7 @@ exports.createBooking = async (req, res) => {
       if (hasRef && !/^[A-Za-z0-9]{8,20}$/.test(String(gcashRef).trim())) {
         return res.status(400).json({ error: 'Enter a valid GCash reference number.' });
       }
-      const [pkgRows] = await pool.query("SELECT id, name, price, min_guests, max_guests, COALESCE(main_course_limit, 0) AS main_course_limit FROM Packages WHERE name = ? LIMIT 1", [eventPackage]);
+      const [pkgRows] = await pool.query("SELECT id, name, price, min_guests, max_guests, COALESCE(main_course_limit, 0) AS main_course_limit, COALESCE(dessert_limit, 0) AS dessert_limit FROM Packages WHERE name = ? LIMIT 1", [eventPackage]);
       if (!pkgRows.length) return res.status(400).json({ error: 'Selected package not found.' });
 
       try {
@@ -336,62 +339,88 @@ exports.createBooking = async (req, res) => {
         }
       } catch (pkgCheckErr) {}
 
-      // Validate customer menu selections using each dish's 50-pax base price scaled to package pax.
+      // Validate customer main course + dessert selections using each dish's 50-pax base price scaled to package pax.
       const mainLimit = Math.max(0, Number(pkgRows[0].main_course_limit) || 0);
+      const dessertLimit = Math.max(0, Number(pkgRows[0].dessert_limit) || 0);
       const pkgPax = Number(pkgRows[0].max_guests) || Number(pkgRows[0].min_guests) || 50;
       const paxScale = pkgPax > 0 ? (pkgPax / 50) : 1;
-      let parsedMenus = [];
-      if (typeof selectedMenus === 'string' && selectedMenus.trim()) {
-        try { const arr = JSON.parse(selectedMenus); if (Array.isArray(arr)) parsedMenus = arr; } catch (e) {
-          parsedMenus = selectedMenus.split(',').map((s) => s.trim()).filter(Boolean);
+      const parseMenuArr = (rawVal) => {
+        if (typeof rawVal === 'string' && rawVal.trim()) {
+          try { const arr = JSON.parse(rawVal); if (Array.isArray(arr)) return arr; } catch (e) {}
+          return rawVal.split(',').map((s) => s.trim()).filter(Boolean);
         }
-      } else if (Array.isArray(selectedMenus)) {
-        parsedMenus = selectedMenus;
-      }
+        return Array.isArray(rawVal) ? rawVal : [];
+      };
+      const parsedMenus = parseMenuArr(selectedMenus);
+      const parsedDesserts = parseMenuArr(selectedDesserts);
       let extraMenuSummary = '';
+      let emailMenuSummary = '';
       try {
         const [dishRows] = await pool.query("SELECT name, category, COALESCE(price, 2000) AS price FROM Dishes WHERE COALESCE(is_archived, 0) = 0 ORDER BY category ASC, name ASC");
         const dishPriceByName = new Map();
         const validMainNames = new Set();
-        const dessertNames = [];
+        const validDessertNames = new Set();
+        const allDessertNames = [];
         for (const d of dishRows) {
+          const p = Number(d.price) >= 0 ? Number(d.price) : 2000;
+          dishPriceByName.set(d.name, p);
           if (String(d.category || '').toLowerCase() === 'dessert') {
-            dessertNames.push(d.name);
+            validDessertNames.add(d.name);
+            allDessertNames.push(d.name);
           } else {
             validMainNames.add(d.name);
-            dishPriceByName.set(d.name, Number(d.price) >= 0 ? Number(d.price) : 2000);
           }
         }
         const chosenMains = [];
-        const seenChosen = new Set();
+        const seenMains = new Set();
         for (const rawName of parsedMenus) {
           const cleanName = String(rawName || '').trim();
-          if (validMainNames.has(cleanName) && !seenChosen.has(cleanName)) {
-            seenChosen.add(cleanName);
+          if (validMainNames.has(cleanName) && !seenMains.has(cleanName)) {
+            seenMains.add(cleanName);
             chosenMains.push(cleanName);
           }
         }
-        if (mainLimit > 0 && validMainNames.size > 0) {
-          if (chosenMains.length < Math.min(mainLimit, validMainNames.size)) {
-            return res.status(400).json({ error: `Please select at least ${mainLimit} preferred main course(s) for ${pkgRows[0].name}.` });
-          }
-          const extraMains = chosenMains.slice(mainLimit);
-          const extraItems = extraMains.map((dishName) => {
-            const baseDishPrice = dishPriceByName.has(dishName) ? dishPriceByName.get(dishName) : 2000;
-            const scaledPrice = Math.round(baseDishPrice * paxScale);
-            return { name: dishName, price: scaledPrice };
-          });
-          extraMenuCost = extraItems.reduce((sum, item) => sum + item.price, 0);
-          if (extraItems.length) {
-            extraMenuSummary = `Extra menu (${pkgPax} pax): ${extraItems.map((it) => `${it.name} (+₱${it.price.toLocaleString('en-PH')})`).join(', ')}`;
-          }
-          selectedMenusText = JSON.stringify({ main: chosenMains, desserts: dessertNames, extraCount: extraItems.length, extraItems, extraCost: extraMenuCost });
-        } else if (mainLimit === 0 && validMainNames.size > 0) {
-          selectedMenusText = JSON.stringify({ main: Array.from(validMainNames), desserts: dessertNames, extraCount: 0, extraItems: [], extraCost: 0 });
+        if (mainLimit > 0 && validMainNames.size > 0 && chosenMains.length < Math.min(mainLimit, validMainNames.size)) {
+          return res.status(400).json({ error: `Please select at least ${mainLimit} preferred main course(s) for ${pkgRows[0].name}.` });
         }
+
+        let finalDesserts = allDessertNames;
+        let extraDesserts = [];
+        if (dessertLimit > 0 && validDessertNames.size > 0) {
+          const chosenDesserts = [];
+          const seenDesserts = new Set();
+          for (const rawName of parsedDesserts) {
+            const cleanName = String(rawName || '').trim();
+            if (validDessertNames.has(cleanName) && !seenDesserts.has(cleanName)) {
+              seenDesserts.add(cleanName);
+              chosenDesserts.push(cleanName);
+            }
+          }
+          if (chosenDesserts.length < Math.min(dessertLimit, validDessertNames.size)) {
+            return res.status(400).json({ error: `Please select at least ${dessertLimit} dessert(s) for ${pkgRows[0].name}.` });
+          }
+          finalDesserts = chosenDesserts;
+          extraDesserts = chosenDesserts.slice(dessertLimit);
+        }
+
+        const extraMains = mainLimit > 0 ? chosenMains.slice(mainLimit) : [];
+        const extraItems = [...extraMains, ...extraDesserts].map((dishName) => {
+          const baseDishPrice = dishPriceByName.has(dishName) ? dishPriceByName.get(dishName) : 2000;
+          const scaledPrice = Math.round(baseDishPrice * paxScale);
+          return { name: dishName, price: scaledPrice };
+        });
+        extraMenuCost = extraItems.reduce((sum, item) => sum + item.price, 0);
+        if (extraItems.length) {
+          extraMenuSummary = `Extra menu (${pkgPax} pax): ${extraItems.map((it) => `${it.name} (+₱${it.price.toLocaleString('en-PH')})`).join(', ')}`;
+        }
+        const storedMains = mainLimit > 0 ? chosenMains : (chosenMains.length ? chosenMains : Array.from(validMainNames));
+        selectedMenusText = JSON.stringify({ main: storedMains, desserts: finalDesserts, extraCount: extraItems.length, extraItems, extraCost: extraMenuCost });
+        emailMenuSummary = `Main: ${storedMains.join(', ')} | Desserts: ${finalDesserts.join(', ')}${extraMenuCost > 0 ? ` (Extra +₱${extraMenuCost.toLocaleString('en-PH')})` : ''}`;
       } catch (e) {}
 
-      const transportMeta = resolveTransportMeta(address, distanceKm, !req.internalBooking);
+      const transportMeta = typeof resolveAddressWithMaps === 'function'
+        ? await resolveAddressWithMaps(address, distanceKm, { enforceFloor: !req.internalBooking })
+        : resolveTransportMeta(address, distanceKm, !req.internalBooking);
       const transportFee = transportMeta ? transportMeta.transportFee : 0;
       const basePax = Number(pkgRows[0].max_guests) || Number(pkgRows[0].min_guests) || 0;
       totalGuestsToStore = basePax > 0 ? (basePax + addGuestsCount) : (Number(guests) || addGuestsCount);
@@ -401,9 +430,12 @@ exports.createBooking = async (req, res) => {
       refValue = hasRef ? String(gcashRef).trim() : null;
       proofPath = req.file ? req.file.url : null;
       req._extraMenuSummary = extraMenuSummary;
+      req._emailMenuSummary = emailMenuSummary;
     }
 
-    const transportMeta = resolveTransportMeta(address, distanceKm, !req.internalBooking);
+    const transportMeta = typeof resolveAddressWithMaps === 'function'
+      ? await resolveAddressWithMaps(address, distanceKm, { enforceFloor: !req.internalBooking })
+      : resolveTransportMeta(address, distanceKm, !req.internalBooking);
     const awaitingPayment = Boolean(optionValue) && !proofPath;
     const deadlineSql = awaitingPayment ? 'DATE_ADD(NOW(), INTERVAL 24 HOUR)' : 'NULL';
     const [result] = await pool.query(
@@ -434,7 +466,8 @@ exports.createBooking = async (req, res) => {
       paymentOption: optionValue,
       amountDue,
       distanceKm: transportMeta ? transportMeta.distanceKm : 0,
-      transportFee: transportMeta ? transportMeta.transportFee : 0
+      transportFee: transportMeta ? transportMeta.transportFee : 0,
+      menuSummary: req._emailMenuSummary || ''
     }, result.insertId, awaitingPayment);
     await notify('booking', 'New booking request', `${clientName} booked ${eventType} on ${eventDate}.`, ['admin', 'manager', 'staff'], 'bookings');
     res.status(201).json({
@@ -444,7 +477,8 @@ exports.createBooking = async (req, res) => {
       amountDue,
       distanceKm: transportMeta ? transportMeta.distanceKm : 0,
       transportFee: transportMeta ? transportMeta.transportFee : 0,
-      followUpOtpSent: followUp.sent
+      followUpOtpSent: followUp.sent,
+      bookingNotificationSent: followUp.sent
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -726,7 +760,20 @@ exports.getBookingAssets = async (req, res) => {
     if (!bRows.length) return res.status(404).json({ error: 'Booking not found' });
     const b = bRows[0];
     let assets = [];
-    if (b.package) {
+    try {
+      const [deployedRows] = await pool.query(
+        `SELECT bda.asset_id, bda.asset_name AS name, COALESCE(ca.unit, bda.unit) AS unit,
+                COALESCE(ca.quantity, 0) AS current_stock, COALESCE(ca.damaged_qty, 0) AS damaged_qty,
+                bda.qty_deployed AS qty_required, bda.qty_returned, bda.qty_damaged
+         FROM booking_deployed_assets bda
+         LEFT JOIN CateringAssets ca ON ca.id = bda.asset_id
+         WHERE bda.booking_id = ?
+         ORDER BY bda.id ASC`,
+        [b.id]
+      );
+      if (deployedRows.length) assets = deployedRows;
+    } catch (e) {}
+    if (!assets.length && b.package) {
       const [pkgRows] = await pool.query('SELECT id FROM Packages WHERE name = ? ORDER BY id DESC LIMIT 1', [b.package]);
       if (pkgRows.length) {
         const [aRows] = await pool.query(
@@ -815,65 +862,155 @@ exports.updateBookingStatus = async (req, res) => {
           return res.status(400).json({ error: 'Another confirmed booking already uses this date and time slot.' });
         }
       }
-      const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system');
-      stockShortages = check.shortages || [];
-    } else if (isConfirmedCancelled) {
-      await adjustPackageStocks(conn, booking.package, +1, booking.id, req.user?.username || 'system');
-    } else if (isTransitionToCompleted) {
-      // Return undamaged package assets back to CateringAssets; damaged ones stay out of usable inventory.
-      const wasConfirmed = booking.status === 'confirmed';
-      const [pkgRows] = await conn.query(
-        'SELECT id FROM Packages WHERE name = ? ORDER BY id DESC LIMIT 1',
-        [booking.package || '']
-      );
-      if (pkgRows.length) {
-        const [pkgAssetRows] = await conn.query(
-          `SELECT pa.asset_id, a.name, a.quantity AS current_stock, COALESCE(a.damaged_qty, 0) AS damaged_qty,
-                  CAST(SUM(pa.qty_required) AS SIGNED) AS required_qty
-           FROM PackageAssets pa
-           JOIN CateringAssets a ON a.id = pa.asset_id
-           WHERE pa.package_id = ?
-           GROUP BY pa.asset_id, a.name, a.quantity, a.damaged_qty`,
-          [pkgRows[0].id]
-        );
-        for (const a of pkgAssetRows) {
-          const usedQty = Math.max(0, Math.trunc(Number(a.required_qty) || 0));
-          if (!usedQty) continue;
-          const prevUsable = Math.trunc(Number(a.current_stock) || 0);
-          const prevDmg = Math.trunc(Number(a.damaged_qty) || 0);
-          const dmgQty = Math.min(usedQty, dmgByAssetId.get(Number(a.asset_id)) || 0);
-          const returnedUsable = wasConfirmed ? Math.max(0, usedQty - dmgQty) : 0;
-          const directDeduct = !wasConfirmed && dmgQty > 0 ? Math.min(prevUsable, dmgQty) : 0;
-          const newUsable = prevUsable + returnedUsable - directDeduct;
-          const newDmg = prevDmg + dmgQty;
-          const noteSuffix = dmgQty > 0
-            ? `Booking #${booking.id}: ${dmgQty} damaged${damageFeePaid ? ` (Paid ₱${damageFeeAmount.toLocaleString('en-PH')})` : ' (Unpaid)'}${conflictNotes ? ' - ' + conflictNotes : ''}`.slice(0, 300)
-            : null;
-          if (dmgQty > 0) {
-            await conn.query(
-              'UPDATE CateringAssets SET quantity = ?, damaged_qty = ?, damage_notes = ? WHERE id = ?',
-              [newUsable, newDmg, noteSuffix, a.asset_id]
-            );
-          } else if (returnedUsable > 0) {
-            await conn.query('UPDATE CateringAssets SET quantity = ? WHERE id = ?', [newUsable, a.asset_id]);
+      const deployedInput = Array.isArray(req.body.deployedAssets) ? req.body.deployedAssets : null;
+      if (deployedInput && deployedInput.length) {
+        // Deduct ingredients via package recipes, then deploy exact catering asset quantities chosen for the event.
+        const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system');
+        stockShortages = check.shortages || [];
+        try { await conn.query('DELETE FROM booking_deployed_assets WHERE booking_id = ?', [booking.id]); } catch (e) {}
+        for (const item of deployedInput) {
+          const aid = Number(item?.asset_id);
+          const deployQty = Math.max(0, Math.trunc(Number(item?.qty_deployed) || 0));
+          if (!aid || deployQty <= 0) continue;
+          const [aRows] = await conn.query('SELECT id, name, unit, quantity FROM CateringAssets WHERE id = ? LIMIT 1', [aid]);
+          if (!aRows.length) continue;
+          const assetRow = aRows[0];
+          const prev = Math.trunc(Number(assetRow.quantity) || 0);
+          const deduct = Math.min(prev, deployQty);
+          const newQty = Math.max(0, prev - deduct);
+          if (prev < deployQty) {
+            stockShortages.push({ itemType: 'asset', ingredient: assetRow.name, required: deployQty, available: prev, deficit: deployQty - prev });
           }
-          if (newUsable !== prevUsable) {
+          await conn.query('UPDATE CateringAssets SET quantity = ? WHERE id = ?', [newQty, assetRow.id]);
+          try {
+            await conn.query(
+              `INSERT INTO booking_deployed_assets (booking_id, asset_id, asset_name, unit, qty_deployed, qty_returned, qty_damaged)
+               VALUES (?, ?, ?, ?, ?, 0, 0)
+               ON CONFLICT (booking_id, asset_id) DO UPDATE SET qty_deployed = EXCLUDED.qty_deployed, updated_at = NOW()`,
+              [booking.id, assetRow.id, assetRow.name, assetRow.unit || 'pcs', deployQty]
+            );
+          } catch (e) {}
+          if (deduct > 0) {
             await recordBookingStockMovement(conn, {
               itemType: 'asset',
-              itemId: a.asset_id,
-              itemName: a.name,
-              changeQty: newUsable - prevUsable,
-              previousQty: prevUsable,
-              newQty: newUsable,
-              reason: dmgQty > 0
-                ? `Completed Booking #${booking.id}: returned ${returnedUsable}/${usedQty}, ${dmgQty} damaged${damageFeePaid ? ' (paid)' : ''}`
-                : `Completed Booking #${booking.id}: all ${returnedUsable} assets returned undamaged`,
+              itemId: assetRow.id,
+              itemName: assetRow.name,
+              changeQty: -deduct,
+              previousQty: prev,
+              newQty,
+              reason: `Booking #${booking.id} confirmed (${deployQty} ${assetRow.unit || 'pcs'} deployed for event)`,
               bookingId: booking.id,
               actor: req.user?.username || 'system'
             });
           }
-          returnedAssetsSummary.push({ asset_id: a.asset_id, name: a.name, used: usedQty, returned: returnedUsable, damaged: dmgQty });
         }
+      } else {
+        const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system');
+        stockShortages = check.shortages || [];
+      }
+    } else if (isConfirmedCancelled) {
+      await adjustPackageStocks(conn, booking.package, +1, booking.id, req.user?.username || 'system');
+      try {
+        const [depRows] = await conn.query('SELECT asset_id, asset_name, qty_deployed FROM booking_deployed_assets WHERE booking_id = ?', [booking.id]);
+        for (const d of depRows || []) {
+          const depQty = Math.max(0, Math.trunc(Number(d.qty_deployed) || 0));
+          if (!depQty) continue;
+          const [aRows] = await conn.query('SELECT id, quantity FROM CateringAssets WHERE id = ? LIMIT 1', [d.asset_id]);
+          if (!aRows.length) continue;
+          const prev = Math.trunc(Number(aRows[0].quantity) || 0);
+          const newQty = prev + depQty;
+          await conn.query('UPDATE CateringAssets SET quantity = ? WHERE id = ?', [newQty, aRows[0].id]);
+          await recordBookingStockMovement(conn, {
+            itemType: 'asset',
+            itemId: aRows[0].id,
+            itemName: d.asset_name,
+            changeQty: depQty,
+            previousQty: prev,
+            newQty,
+            reason: `Booking #${booking.id} cancelled (deployed assets restored)`,
+            bookingId: booking.id,
+            actor: req.user?.username || 'system'
+          });
+        }
+      } catch (e) {}
+    } else if (isTransitionToCompleted) {
+      // Return undamaged deployed (or package) assets back to CateringAssets; damaged ones stay out of usable inventory.
+      const wasConfirmed = booking.status === 'confirmed';
+      let eventAssetRows = [];
+      try {
+        const [depRows] = await conn.query(
+          `SELECT bda.asset_id, bda.asset_name AS name, COALESCE(ca.quantity, 0) AS current_stock,
+                  COALESCE(ca.damaged_qty, 0) AS damaged_qty, bda.qty_deployed AS required_qty, 1 AS from_deployed
+           FROM booking_deployed_assets bda
+           JOIN CateringAssets ca ON ca.id = bda.asset_id
+           WHERE bda.booking_id = ?`,
+          [booking.id]
+        );
+        if (depRows.length) eventAssetRows = depRows;
+      } catch (e) {}
+      if (!eventAssetRows.length) {
+        const [pkgRows] = await conn.query(
+          'SELECT id FROM Packages WHERE name = ? ORDER BY id DESC LIMIT 1',
+          [booking.package || '']
+        );
+        if (pkgRows.length) {
+          const [pkgAssetRows] = await conn.query(
+            `SELECT pa.asset_id, a.name, a.quantity AS current_stock, COALESCE(a.damaged_qty, 0) AS damaged_qty,
+                    CAST(SUM(pa.qty_required) AS SIGNED) AS required_qty, 0 AS from_deployed
+             FROM PackageAssets pa
+             JOIN CateringAssets a ON a.id = pa.asset_id
+             WHERE pa.package_id = ?
+             GROUP BY pa.asset_id, a.name, a.quantity, a.damaged_qty`,
+            [pkgRows[0].id]
+          );
+          eventAssetRows = pkgAssetRows;
+        }
+      }
+      for (const a of eventAssetRows) {
+        const usedQty = Math.max(0, Math.trunc(Number(a.required_qty) || 0));
+        if (!usedQty) continue;
+        const prevUsable = Math.trunc(Number(a.current_stock) || 0);
+        const prevDmg = Math.trunc(Number(a.damaged_qty) || 0);
+        const dmgQty = Math.min(usedQty, dmgByAssetId.get(Number(a.asset_id)) || 0);
+        const returnedUsable = wasConfirmed ? Math.max(0, usedQty - dmgQty) : 0;
+        const directDeduct = !wasConfirmed && dmgQty > 0 ? Math.min(prevUsable, dmgQty) : 0;
+        const newUsable = prevUsable + returnedUsable - directDeduct;
+        const newDmg = prevDmg + dmgQty;
+        const noteSuffix = dmgQty > 0
+          ? `Booking #${booking.id}: ${dmgQty} damaged${damageFeePaid ? ` (Paid ₱${damageFeeAmount.toLocaleString('en-PH')})` : ' (Unpaid)'}${conflictNotes ? ' - ' + conflictNotes : ''}`.slice(0, 300)
+          : null;
+        if (dmgQty > 0) {
+          await conn.query(
+            'UPDATE CateringAssets SET quantity = ?, damaged_qty = ?, damage_notes = ? WHERE id = ?',
+            [newUsable, newDmg, noteSuffix, a.asset_id]
+          );
+        } else if (returnedUsable > 0) {
+          await conn.query('UPDATE CateringAssets SET quantity = ? WHERE id = ?', [newUsable, a.asset_id]);
+        }
+        if (Number(a.from_deployed) === 1) {
+          try {
+            await conn.query(
+              'UPDATE booking_deployed_assets SET qty_returned = ?, qty_damaged = ?, updated_at = NOW() WHERE booking_id = ? AND asset_id = ?',
+              [returnedUsable, dmgQty, booking.id, a.asset_id]
+            );
+          } catch (e) {}
+        }
+        if (newUsable !== prevUsable) {
+          await recordBookingStockMovement(conn, {
+            itemType: 'asset',
+            itemId: a.asset_id,
+            itemName: a.name,
+            changeQty: newUsable - prevUsable,
+            previousQty: prevUsable,
+            newQty: newUsable,
+            reason: dmgQty > 0
+              ? `Completed Booking #${booking.id}: returned ${returnedUsable}/${usedQty}, ${dmgQty} damaged${damageFeePaid ? ' (paid)' : ''}`
+              : `Completed Booking #${booking.id}: all ${returnedUsable} assets returned undamaged`,
+            bookingId: booking.id,
+            actor: req.user?.username || 'system'
+          });
+        }
+        returnedAssetsSummary.push({ asset_id: a.asset_id, name: a.name, used: usedQty, returned: returnedUsable, damaged: dmgQty });
       }
     }
 

@@ -168,3 +168,55 @@ exports.setBookingAdvisory = async (req, res) => {
     res.status(500).json({ error: 'Could not save booking advisory.' });
   }
 };
+
+exports.listExpenses = async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT id, category, description, amount, expense_date, booking_id, created_by, created_at FROM catering_expenses ORDER BY expense_date DESC, id DESC'
+    );
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+exports.createExpense = async (req, res) => {
+  try {
+    const category = String(req.body?.category || '').trim().slice(0, 60) || 'Other';
+    const description = String(req.body?.description || '').trim().slice(0, 300);
+    const amount = Math.round((Number(req.body?.amount) || 0) * 100) / 100;
+    const rawDate = String(req.body?.expenseDate || req.body?.expense_date || '').trim();
+    const expenseDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? rawDate
+      : new Date().toISOString().slice(0, 10);
+    const bookingId = req.body?.bookingId ? Number(req.body.bookingId) : null;
+    if (!description || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: 'Enter a valid expense description and amount greater than 0.' });
+    }
+    const [result] = await pool.query(
+      'INSERT INTO catering_expenses (category, description, amount, expense_date, booking_id, created_by) VALUES (?, ?, ?, ?, ?, ?)',
+      [category, description, amount, expenseDate, Number.isInteger(bookingId) && bookingId > 0 ? bookingId : null, req.user?.username || 'Admin']
+    );
+    res.status(201).json({
+      id: result.insertId,
+      category,
+      description,
+      amount,
+      expense_date: expenseDate,
+      booking_id: Number.isInteger(bookingId) && bookingId > 0 ? bookingId : null,
+      created_by: req.user?.username || 'Admin'
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+exports.deleteExpense = async (req, res) => {
+  try {
+    const [result] = await pool.query('DELETE FROM catering_expenses WHERE id = ?', [req.params.id]);
+    if (!result.affectedRows) return res.status(404).json({ error: 'Expense entry not found.' });
+    res.json({ message: 'Expense deleted.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};

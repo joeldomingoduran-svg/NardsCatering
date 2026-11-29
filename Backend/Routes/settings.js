@@ -8,5 +8,8 @@ router.get('/gcash-qr', settingsController.getGcashQr);
 router.post('/gcash-qr', requireInternalUser, requireAdmin, upload.single('qr'), settingsController.setGcashQr);
 router.get('/booking-advisory', settingsController.getBookingAdvisory);
 router.put('/booking-advisory', requireInternalUser, requireAdmin, settingsController.setBookingAdvisory);
+router.get('/expenses', requireInternalUser, settingsController.listExpenses);
+router.post('/expenses', requireInternalUser, requireAdmin, settingsController.createExpense);
+router.delete('/expenses/:id', requireInternalUser, requireAdmin, settingsController.deleteExpense);
 
 module.exports = router;

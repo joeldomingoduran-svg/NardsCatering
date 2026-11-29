@@ -527,7 +527,7 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
   <div class="section-inner">
     <span class="section-badge reveal">Check Availability</span>
     <h2 class="section-heading reveal reveal-delay-1">Event <em>Calendar</em></h2>
-    <p class="section-sub reveal reveal-delay-2">Dates highlighted in gold are already booked. Choose an available date and reserve your event.</p>
+    <p class="section-sub reveal reveal-delay-2">Dates are color-coded by booking status (Orange: Pending, Blue: Confirmed, Green: Completed, Red: Cancelled, Purple: Rescheduled). Choose an open date to reserve your event.</p>
     <div class="gold-line reveal reveal-delay-3"></div>
 
     <div class="cust-cal-layout reveal reveal-delay-4">
@@ -544,9 +544,12 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
       
       <div class="cust-cal-info">
         <div class="cust-cal-legend">
-          <div class="cust-leg-item"><div class="cust-leg-dot dot-booked"></div> Booked / Unavailable</div>
+          <div class="cust-leg-item"><div class="cust-leg-dot dot-pending"></div> Pending (Orange)</div>
+          <div class="cust-leg-item"><div class="cust-leg-dot dot-confirmed"></div> Confirmed (Blue)</div>
+          <div class="cust-leg-item"><div class="cust-leg-dot dot-completed"></div> Completed (Green)</div>
+          <div class="cust-leg-item"><div class="cust-leg-dot dot-cancelled"></div> Cancelled (Red)</div>
+          <div class="cust-leg-item"><div class="cust-leg-dot dot-rescheduled"></div> Rescheduled (Purple)</div>
           <div class="cust-leg-item"><div class="cust-leg-dot dot-today"></div> Today</div>
-          <div class="cust-leg-item"><div class="cust-leg-dot dot-avail"></div> Available</div>
         </div>
         <div id="cust-cal-detail">
           <p>Click a date to check availability.</p>
@@ -594,9 +597,10 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
             <input type="text" id="name" name="clientName" placeholder="Your full name" required pattern="[A-Za-z\u00C0-\u00FF][A-Za-z\u00C0-\u00FF'\- ]*" title="Letters only. Numbers are not allowed in the name." autocomplete="name">
           </div>
           <div class="form-group">
-            <label for="address">Venue / Address</label>
+            <label for="address">Venue / Address <small style="font-weight:400;color:var(--muted)">(Linked to Google Maps)</small></label>
             <input type="text" id="address" name="address" placeholder="e.g. 123 Rizal St., Brgy. San Jose, Quezon City" maxlength="200" required>
             <small id="address-msg" style="display:none;color:#c0392b"></small>
+            <div id="address-gmaps-box" style="display:none;margin-top:8px"></div>
           </div>
         </div>
 
@@ -643,9 +647,9 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
             <small id="guests-msg" style="display:none;color:#c0392b"></small>
           </div>
           <div class="form-group">
-            <label for="distance-km">Distance from Cainta (km) <small style="font-weight:400;color:var(--muted)">(&#8369;500 up to 30 km + &#8369;40/km)</small></label>
-            <input type="number" id="distance-km" name="distanceKm" min="0" step="0.5" placeholder="0 (auto-estimated from address)">
-            <small id="transport-preview" style="color:#5a4a33;display:block;margin-top:4px">Transport Fee: &#8369;500 (covers up to 30 km from Cainta, Rizal).</small>
+            <label for="distance-km">Distance from Cainta (km) <small style="font-weight:400;color:var(--muted)">(&#8369;500 within 20 km + &#8369;250 / 10 km tier)</small></label>
+            <input type="number" id="distance-km" name="distanceKm" min="0" step="0.5" placeholder="0 (auto-computed via Google Maps / venue)">
+            <small id="transport-preview" style="color:#5a4a33;display:block;margin-top:4px">Transport Fee: &#8369;500 (covers up to 20 km from Cainta, Rizal).</small>
             <small id="distance-msg" style="display:none;color:#c0392b"></small>
           </div>
         </div>
@@ -888,6 +892,7 @@ let customerPackages = [];
 let customerDishes = [];
 const EXTRA_MENU_RATE = 2000;
 let selectedMenuOrder = [];
+let selectedDessertOrder = [];
 
 function getDishBasePrice(dishName) {
   const dish = customerDishes.find(d => String(d.name || '').trim() === String(dishName || '').trim());
@@ -935,6 +940,7 @@ async function loadPackages() {
     grid.innerHTML = customerPackages.map((p) => {
       const featured = Number(p.is_popular) === 1 ? ' featured' : '';
       const limit = Math.max(0, Number(p.main_course_limit) || 0);
+      const dessertLimit = Math.max(0, Number(p.dessert_limit) || 0);
       const paxCount = Number(p.max_guests) || Number(p.min_guests) || 0;
 
       const freebieStrip = (p.freebies || []).length
@@ -950,19 +956,20 @@ async function loadPackages() {
       const catChipsHtml = `
         <div class="pkg-cat-chips">
           ${Object.entries(mainCategories).map(([cat, names]) => `<span class="pkg-cat-chip">${escHtml(cat)} (${names.length})</span>`).join('')}
-          ${dessertsList.length ? `<span class="pkg-cat-chip">Desserts (${dessertsList.length} included)</span>` : ''}
+          ${dessertsList.length ? `<span class="pkg-cat-chip">Desserts (${dessertLimit > 0 ? dessertLimit + ' of ' + dessertsList.length : 'All ' + dessertsList.length + ' included'})</span>` : ''}
         </div>`;
 
+      const menuSummaryLabel = `${limit > 0 ? `${limit} of ${totalMainOptions} mains` : `All ${totalMainOptions} mains`} + ${dessertLimit > 0 ? `${dessertLimit} of ${dessertsList.length} desserts` : `All ${dessertsList.length} desserts`}`;
       const menuDrawerHtml = (totalMainOptions || dessertsList.length) ? `
         <details class="pkg-menu-details">
-          <summary class="pkg-menu-summary">View Included Menu Choices (${limit > 0 ? `${limit} of ${totalMainOptions} mains` : `All ${totalMainOptions} mains`} + ${dessertsList.length} desserts)</summary>
+          <summary class="pkg-menu-summary">View Included Menu Choices (${menuSummaryLabel})</summary>
           <div class="pkg-menu-body">
             ${Object.entries(mainCategories).map(([cat, names]) => `
               <div>
                 <div class="pkg-dish-cat">${escHtml(cat)}</div>
                 <div class="pkg-dish-item">${names.map(escHtml).join(', ')}</div>
               </div>`).join('')}
-            ${dessertsList.length ? `<div><div class="pkg-dish-cat">Desserts (All Included)</div><div class="pkg-dish-item">${dessertsList.map(d => escHtml(d.name)).join(', ')}</div></div>` : ''}
+            ${dessertsList.length ? `<div><div class="pkg-dish-cat">Desserts (${dessertLimit > 0 ? `Choose ${dessertLimit}` : 'All Included'})</div><div class="pkg-dish-item">${dessertsList.map(d => escHtml(d.name)).join(', ')}</div></div>` : ''}
           </div>
         </details>` : '';
 
@@ -973,6 +980,7 @@ async function loadPackages() {
       const pickBtn = isAvail
         ? `<button type="button" class="cust-pkg-pick-btn" onclick="selectCustomerPackage('${escHtml(p.name).replace(/'/g, "\\'")}')">Select ${escHtml(p.name)} &rarr;</button>`
         : `<span style="display:inline-block;margin-top:auto;padding-top:10px;font-size:12px;color:#9b1c1c;font-weight:600">Temporarily unavailable due to low inventory</span>`;
+      const courseDesc = `${limit > 0 ? `Choose ${limit} Main Courses` : `All ${totalMainOptions} Main Courses Included`} + ${dessertLimit > 0 ? `${dessertLimit} Desserts` : `All ${dessertsList.length} Desserts Included`}`;
       return `<div class="promo-package${featured}" data-selectable="${isAvail ? '1' : '0'}">
         <div class="promo-header">
           <div>
@@ -982,7 +990,7 @@ async function loadPackages() {
           </div>
           <span class="price">&#8369;${Number(p.price).toLocaleString('en-PH')}</span>
         </div>
-        <div class="pkg-min-guests">${limit > 0 ? `Choose ${limit} Main Courses + All ${dessertsList.length} Desserts Included` : `All ${totalMainOptions} Main Courses + All ${dessertsList.length} Desserts Included`}</div>
+        <div class="pkg-min-guests">${courseDesc}</div>
         ${freebieStrip}
         ${assetStrip}
         <div class="pkg-divider"></div>
@@ -999,10 +1007,11 @@ async function loadPackages() {
     customerPackages.map(p => {
       const paxCount = Number(p.max_guests) || Number(p.min_guests) || 0;
       const limit = Math.max(0, Number(p.main_course_limit) || 0);
+      const dessertLimit = Math.max(0, Number(p.dessert_limit) || 0);
       const isAvail = p.is_available !== false;
       const unavailJson = escHtml(JSON.stringify(p.unavailable_items || []));
-      const courseTag = limit > 0 ? `${limit} Main Courses` : 'All Included';
-      return `<option value="${escHtml(p.name)}" data-price="${p.price}" data-max="${paxCount}" data-limit="${limit}" data-available="${isAvail ? '1' : '0'}" data-unavailable="${unavailJson}">${escHtml(p.name)} (${courseTag}${paxCount ? ` · ${paxCount} pax` : ''}) — &#8369;${Number(p.price).toLocaleString('en-PH')}${isAvail ? '' : ' — Not Available'}</option>`;
+      const courseTag = `${limit > 0 ? `${limit} Mains` : 'All Mains'} · ${dessertLimit > 0 ? `${dessertLimit} Desserts` : 'All Desserts'}`;
+      return `<option value="${escHtml(p.name)}" data-price="${p.price}" data-max="${paxCount}" data-limit="${limit}" data-dessert-limit="${dessertLimit}" data-available="${isAvail ? '1' : '0'}" data-unavailable="${unavailJson}">${escHtml(p.name)} (${courseTag}${paxCount ? ` · ${paxCount} pax` : ''}) — &#8369;${Number(p.price).toLocaleString('en-PH')}${isAvail ? '' : ' — Not Available'}</option>`;
     }).join('');
   updatePackageAvailabilityNotice();
   renderCustomerMenuPicker();
@@ -1010,7 +1019,7 @@ async function loadPackages() {
 
 function getSelectedMainDishes() {
   const checkedSet = new Set(
-    Array.from(document.querySelectorAll('#customer-menu-picker input[type="checkbox"]:checked')).map(cb => cb.value)
+    Array.from(document.querySelectorAll('#customer-menu-picker input[type="checkbox"][data-group="main"]:checked')).map(cb => cb.value)
   );
   selectedMenuOrder = selectedMenuOrder.filter(name => checkedSet.has(name));
   checkedSet.forEach(name => {
@@ -1019,11 +1028,25 @@ function getSelectedMainDishes() {
   return selectedMenuOrder.slice();
 }
 
+function getSelectedDessertDishes() {
+  const checkedSet = new Set(
+    Array.from(document.querySelectorAll('#customer-menu-picker input[type="checkbox"][data-group="dessert"]:checked')).map(cb => cb.value)
+  );
+  selectedDessertOrder = selectedDessertOrder.filter(name => checkedSet.has(name));
+  checkedSet.forEach(name => {
+    if (!selectedDessertOrder.includes(name)) selectedDessertOrder.push(name);
+  });
+  return selectedDessertOrder.slice();
+}
+
 let extraMenusUnlocked = false;
+let extraDessertsUnlocked = false;
 
 function renderCustomerMenuPicker() {
   extraMenusUnlocked = false;
+  extraDessertsUnlocked = false;
   selectedMenuOrder = [];
+  selectedDessertOrder = [];
   const box = document.getElementById('customer-menu-picker');
   if (!box) return;
   const opt = packageSelect.options[packageSelect.selectedIndex];
@@ -1033,6 +1056,7 @@ function renderCustomerMenuPicker() {
     return;
   }
   const limit = Math.max(0, parseInt(opt.dataset.limit || '0', 10) || 0);
+  const dessertLimit = Math.max(0, parseInt(opt.dataset.dessertLimit || '0', 10) || 0);
   const basePax = parseInt(opt.dataset.max || '50', 10) || 50;
   const desserts = customerDishes.filter(d => String(d.category || '').toLowerCase() === 'dessert');
   const mainDishes = customerDishes.filter(d => String(d.category || '').toLowerCase() !== 'dessert');
@@ -1047,43 +1071,54 @@ function renderCustomerMenuPicker() {
     return;
   }
 
-  const dessertHtml = desserts.length
-    ? `<div class="menu-picker-desserts">&#127856; <strong>Included Desserts (All Included Automatically):</strong> ${desserts.map(d => escHtml(d.name)).join(', ')}</div>`
+  const staticDessertHtml = dessertLimit === 0 && desserts.length
+    ? `<div class="menu-picker-desserts">&#127856; <strong>Included Desserts (All ${desserts.length} Included Automatically):</strong> ${desserts.map(d => escHtml(d.name)).join(', ')}</div>`
     : '';
 
-  if (limit === 0) {
-    box.style.display = 'block';
-    box.innerHTML = `
-      <div class="menu-picker-head">
-        <strong>${escHtml(opt.value)} (${basePax} pax) — All Main Courses &amp; Desserts Included</strong>
-        <span style="font-size:12px;font-weight:700;color:#1e6b34;background:#e6f4ea;padding:3px 10px;border-radius:999px">All ${mainDishes.length} Main Courses Included</span>
+  const mainSectionHtml = limit === 0
+    ? `<div style="margin-bottom:10px;font-size:12.5px;color:#5a4a33">${Object.entries(groups).map(([c, list]) => `<strong>${escHtml(c)}:</strong> ${list.map(x => escHtml(x.name)).join(', ')}`).join('<br>')}</div>`
+    : `<div class="menu-picker-groups">
+        ${Object.entries(groups).map(([cat, list]) => `
+          <div class="menu-picker-cat">
+            <h5>${escHtml(cat)}</h5>
+            ${list.map(d => `<label class="menu-picker-item"><span class="menu-picker-item-left"><input type="checkbox" data-group="main" value="${escHtml(d.name)}"><span>${escHtml(d.name)}</span></span><span class="menu-dish-price-tag" data-group="main" data-dish="${escHtml(d.name)}"></span></label>`).join('')}
+          </div>`).join('')}
       </div>
-      ${dessertHtml}
-      <div style="font-size:12.5px;color:#5a4a33">${Object.entries(groups).map(([c, list]) => `<strong>${escHtml(c)}:</strong> ${list.map(x => escHtml(x.name)).join(', ')}`).join('<br>')}</div>`;
-    updateCustomerPricing();
-    return;
-  }
+      <div id="menu-add-more-bar" class="menu-add-more-bar" style="display:none"></div>`;
+
+  const dessertPickerHtml = dessertLimit > 0 && desserts.length
+    ? `<div style="margin-top:14px;padding-top:12px;border-top:1px solid #eadcc2">
+        <div class="menu-picker-head">
+          <div>
+            <strong>Select Your Preferred Desserts (${dessertLimit} included in ${escHtml(opt.value)} &middot; ${basePax} pax)</strong><br>
+            <small style="color:#65523b">Choose ${dessertLimit} desserts. Want another dessert? Click <strong>Want to add more?</strong> after picking ${dessertLimit}.</small>
+          </div>
+          <span id="dessert-picker-counter" style="font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;background:#f4e6cc;color:#76501c">0 / ${dessertLimit} selected</span>
+        </div>
+        <div class="menu-picker-cat">
+          <h5>Desserts</h5>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px">
+            ${desserts.map(d => `<label class="menu-picker-item"><span class="menu-picker-item-left"><input type="checkbox" data-group="dessert" value="${escHtml(d.name)}"><span>${escHtml(d.name)}</span></span><span class="menu-dish-price-tag" data-group="dessert" data-dish="${escHtml(d.name)}"></span></label>`).join('')}
+          </div>
+        </div>
+        <div id="dessert-add-more-bar" class="menu-add-more-bar" style="display:none"></div>
+      </div>`
+    : '';
 
   box.style.display = 'block';
   box.innerHTML = `
     <div class="menu-picker-head">
       <div>
-        <strong>Select Your Preferred Main Courses (${limit} included in ${escHtml(opt.value)} &middot; ${basePax} pax)</strong><br>
-        <small style="color:#65523b">Select your ${limit} included main courses. Want more? Click <strong>Want to add more?</strong> after selecting ${limit} to see per-dish add-on prices for ${basePax} pax.</small>
+        <strong>${limit > 0 ? `Select Your Preferred Main Courses (${limit} included in ${escHtml(opt.value)} &middot; ${basePax} pax)` : `${escHtml(opt.value)} (${basePax} pax) — Menu Included`}</strong><br>
+        <small style="color:#65523b">${limit > 0 ? `Select your ${limit} included main courses. Need more than ${limit}? Click <strong>Want to add more?</strong> after selecting ${limit} to see per-dish add-on prices for ${basePax} pax.` : `All main courses &amp; desserts are included in ${escHtml(opt.value)}.`}</small>
       </div>
-      <span id="menu-picker-counter" style="font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;background:#f4e6cc;color:#76501c">0 / ${limit} selected</span>
+      ${limit > 0 ? `<span id="menu-picker-counter" style="font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;background:#f4e6cc;color:#76501c">0 / ${limit} selected</span>` : `<span style="font-size:12px;font-weight:700;color:#1e6b34;background:#e6f4ea;padding:3px 10px;border-radius:999px">All Included</span>`}
     </div>
-    ${dessertHtml}
-    <div class="menu-picker-groups">
-      ${Object.entries(groups).map(([cat, list]) => `
-        <div class="menu-picker-cat">
-          <h5>${escHtml(cat)}</h5>
-          ${list.map(d => `<label class="menu-picker-item"><span class="menu-picker-item-left"><input type="checkbox" value="${escHtml(d.name)}"><span>${escHtml(d.name)}</span></span><span class="menu-dish-price-tag" data-dish="${escHtml(d.name)}"></span></label>`).join('')}
-        </div>`).join('')}
-    </div>
-    <div id="menu-add-more-bar" class="menu-add-more-bar" style="display:none"></div>`;
+    ${staticDessertHtml}
+    ${mainSectionHtml}
+    ${dessertPickerHtml}`;
 
-  box.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+  box.querySelectorAll('input[type="checkbox"][data-group="main"]').forEach(cb => {
     cb.addEventListener('change', () => {
       if (cb.checked) {
         if (!selectedMenuOrder.includes(cb.value)) selectedMenuOrder.push(cb.value);
@@ -1091,6 +1126,18 @@ function renderCustomerMenuPicker() {
         selectedMenuOrder = selectedMenuOrder.filter(n => n !== cb.value);
       }
       if (selectedMenuOrder.length < limit) extraMenusUnlocked = false;
+      updateMenuPickerCounter();
+      updateCustomerPricing();
+    });
+  });
+  box.querySelectorAll('input[type="checkbox"][data-group="dessert"]').forEach(cb => {
+    cb.addEventListener('change', () => {
+      if (cb.checked) {
+        if (!selectedDessertOrder.includes(cb.value)) selectedDessertOrder.push(cb.value);
+      } else {
+        selectedDessertOrder = selectedDessertOrder.filter(n => n !== cb.value);
+      }
+      if (selectedDessertOrder.length < dessertLimit) extraDessertsUnlocked = false;
       updateMenuPickerCounter();
       updateCustomerPricing();
     });
@@ -1105,23 +1152,32 @@ function unlockExtraMenus() {
   updateCustomerPricing();
 }
 
+function unlockExtraDesserts() {
+  extraDessertsUnlocked = true;
+  updateMenuPickerCounter();
+  updateCustomerPricing();
+}
+
 function updateMenuPickerCounter() {
   const counterEl = document.getElementById('menu-picker-counter');
+  const dCounterEl = document.getElementById('dessert-picker-counter');
   const box = document.getElementById('customer-menu-picker');
   const addMoreBar = document.getElementById('menu-add-more-bar');
-  if (!counterEl || !box) return;
+  const dAddMoreBar = document.getElementById('dessert-add-more-bar');
+  if (!box) return;
   const opt = packageSelect.options[packageSelect.selectedIndex];
   const limit = Math.max(0, parseInt(opt?.dataset?.limit || '0', 10) || 0);
+  const dessertLimit = Math.max(0, parseInt(opt?.dataset?.dessertLimit || '0', 10) || 0);
   const basePax = parseInt(opt?.dataset?.max || '50', 10) || 50;
+
+  // Main courses section state
   const ordered = getSelectedMainDishes();
   const includedSet = new Set(ordered.slice(0, limit));
   const extraList = limit > 0 ? ordered.slice(limit) : [];
-  const extraCost = extraList.reduce((sum, name) => sum + getScaledDishPrice(name, basePax), 0);
-
-  // Lock remaining unchecked options once included allowance is filled unless unlocked.
-  const locked = limit > 0 && ordered.length >= limit && !extraMenusUnlocked;
-  box.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-    const disable = locked && !cb.checked;
+  const extraMainCost = extraList.reduce((sum, name) => sum + getScaledDishPrice(name, basePax), 0);
+  const lockedMains = limit > 0 && ordered.length >= limit && !extraMenusUnlocked;
+  box.querySelectorAll('input[type="checkbox"][data-group="main"]').forEach(cb => {
+    const disable = lockedMains && !cb.checked;
     cb.disabled = disable;
     const lbl = cb.closest('.menu-picker-item');
     if (lbl) {
@@ -1142,7 +1198,6 @@ function updateMenuPickerCounter() {
       }
     }
   });
-
   if (addMoreBar) {
     if (limit > 0 && ordered.length >= limit && !extraMenusUnlocked) {
       addMoreBar.style.display = 'flex';
@@ -1152,26 +1207,89 @@ function updateMenuPickerCounter() {
     } else if (limit > 0 && extraMenusUnlocked) {
       addMoreBar.style.display = 'flex';
       addMoreBar.innerHTML = extraList.length > 0
-        ? `<span style="font-size:12.5px;color:#92400e"><strong>Additional Menu Selected (${basePax} pax):</strong> ${extraList.map(n => `${escHtml(n)} (+&#8369;${getScaledDishPrice(n, basePax).toLocaleString('en-PH')})`).join(', ')} = <strong>+&#8369;${extraCost.toLocaleString('en-PH')}</strong></span>`
-        : `<span style="font-size:12.5px;color:#1e6b34"><strong>Additional Menu Mode Active (${basePax} pax):</strong> Dish add-on prices are now shown below. Check any extra dish to add it to your total.</span>`;
+        ? `<span style="font-size:12.5px;color:#92400e"><strong>Additional Main Courses (${basePax} pax):</strong> ${extraList.map(n => `${escHtml(n)} (+&#8369;${getScaledDishPrice(n, basePax).toLocaleString('en-PH')})`).join(', ')} = <strong>+&#8369;${extraMainCost.toLocaleString('en-PH')}</strong></span>`
+        : `<span style="font-size:12.5px;color:#1e6b34"><strong>Additional Menu Mode Active (${basePax} pax):</strong> Dish add-on prices are shown below. Check any extra main course to add it to your total.</span>`;
     } else {
       addMoreBar.style.display = 'none';
       addMoreBar.innerHTML = '';
     }
   }
+  if (counterEl) {
+    if (extraList.length > 0) {
+      counterEl.style.background = '#fff3dc';
+      counterEl.style.color = '#92400e';
+      counterEl.textContent = `${ordered.length} / ${limit} (+${extraList.length} extra = +₱${extraMainCost.toLocaleString('en-PH')})`;
+    } else if (ordered.length >= limit) {
+      counterEl.style.background = '#e6f4ea';
+      counterEl.style.color = '#1e6b34';
+      counterEl.textContent = `${ordered.length} / ${limit} selected (limit reached)`;
+    } else {
+      counterEl.style.background = '#f4e6cc';
+      counterEl.style.color = '#76501c';
+      counterEl.textContent = `${ordered.length} / ${limit} selected (need ${limit - ordered.length} more)`;
+    }
+  }
 
-  if (extraList.length > 0) {
-    counterEl.style.background = '#fff3dc';
-    counterEl.style.color = '#92400e';
-    counterEl.textContent = `${ordered.length} / ${limit} (+${extraList.length} extra = +₱${extraCost.toLocaleString('en-PH')})`;
-  } else if (ordered.length >= limit) {
-    counterEl.style.background = '#e6f4ea';
-    counterEl.style.color = '#1e6b34';
-    counterEl.textContent = `${ordered.length} / ${limit} selected (limit reached)`;
-  } else {
-    counterEl.style.background = '#f4e6cc';
-    counterEl.style.color = '#76501c';
-    counterEl.textContent = `${ordered.length} / ${limit} selected (need ${limit - ordered.length} more)`;
+  // Desserts section state
+  if (dessertLimit > 0) {
+    const orderedDesserts = getSelectedDessertDishes();
+    const incDesSet = new Set(orderedDesserts.slice(0, dessertLimit));
+    const extraDesserts = orderedDesserts.slice(dessertLimit);
+    const extraDesCost = extraDesserts.reduce((sum, name) => sum + getScaledDishPrice(name, basePax), 0);
+    const lockedDesserts = orderedDesserts.length >= dessertLimit && !extraDessertsUnlocked;
+    box.querySelectorAll('input[type="checkbox"][data-group="dessert"]').forEach(cb => {
+      const disable = lockedDesserts && !cb.checked;
+      cb.disabled = disable;
+      const lbl = cb.closest('.menu-picker-item');
+      if (lbl) {
+        lbl.classList.toggle('is-disabled', disable);
+        const tag = lbl.querySelector('.menu-dish-price-tag');
+        if (tag) {
+          if (!extraDessertsUnlocked) {
+            tag.className = 'menu-dish-price-tag';
+            tag.textContent = '';
+          } else if (incDesSet.has(cb.value)) {
+            tag.className = 'menu-dish-price-tag is-included';
+            tag.textContent = 'Included';
+          } else {
+            const scaled = getScaledDishPrice(cb.value, basePax);
+            tag.className = `menu-dish-price-tag ${cb.checked ? 'is-added' : 'is-addon'}`;
+            tag.textContent = `+₱${scaled.toLocaleString('en-PH')}`;
+          }
+        }
+      }
+    });
+    if (dAddMoreBar) {
+      if (orderedDesserts.length >= dessertLimit && !extraDessertsUnlocked) {
+        dAddMoreBar.style.display = 'flex';
+        dAddMoreBar.innerHTML = `
+          <span style="font-size:12.5px;color:#5a4300">You have selected all <strong>${dessertLimit}</strong> included desserts for <strong>${escHtml(opt.value)}</strong>.</span>
+          <button type="button" class="menu-add-more-btn" onclick="unlockExtraDesserts()">+ Want to add more desserts?</button>`;
+      } else if (extraDessertsUnlocked) {
+        dAddMoreBar.style.display = 'flex';
+        dAddMoreBar.innerHTML = extraDesserts.length > 0
+          ? `<span style="font-size:12.5px;color:#92400e"><strong>Additional Desserts (${basePax} pax):</strong> ${extraDesserts.map(n => `${escHtml(n)} (+&#8369;${getScaledDishPrice(n, basePax).toLocaleString('en-PH')})`).join(', ')} = <strong>+&#8369;${extraDesCost.toLocaleString('en-PH')}</strong></span>`
+          : `<span style="font-size:12.5px;color:#1e6b34"><strong>Additional Dessert Mode Active (${basePax} pax):</strong> Extra dessert prices are shown above. Check any extra dessert to add it.</span>`;
+      } else {
+        dAddMoreBar.style.display = 'none';
+        dAddMoreBar.innerHTML = '';
+      }
+    }
+    if (dCounterEl) {
+      if (extraDesserts.length > 0) {
+        dCounterEl.style.background = '#fff3dc';
+        dCounterEl.style.color = '#92400e';
+        dCounterEl.textContent = `${orderedDesserts.length} / ${dessertLimit} (+${extraDesserts.length} extra = +₱${extraDesCost.toLocaleString('en-PH')})`;
+      } else if (orderedDesserts.length >= dessertLimit) {
+        dCounterEl.style.background = '#e6f4ea';
+        dCounterEl.style.color = '#1e6b34';
+        dCounterEl.textContent = `${orderedDesserts.length} / ${dessertLimit} selected (limit reached)`;
+      } else {
+        dCounterEl.style.background = '#f4e6cc';
+        dCounterEl.style.color = '#76501c';
+        dCounterEl.textContent = `${orderedDesserts.length} / ${dessertLimit} selected (need ${dessertLimit - orderedDesserts.length} more)`;
+      }
+    }
   }
 }
 
@@ -1218,30 +1336,39 @@ function fieldMsg(inputId, msgId, text) {
 }
 const ADDITIONAL_GUEST_RATE = 350;
 const CAINTA_BASE_FEE = 500;
-const CAINTA_FREE_KM = 30;
-const TRANSPORT_EXCESS_RATE = 40;
+const CAINTA_FREE_KM = 20;
+const EXCESS_BLOCK_KM = 10;
+const EXCESS_BLOCK_FEE = 250;
+const CAINTA_GMAPS_ORIGIN = 'Nards Catering, Cainta, Rizal, Philippines';
 window._estimatedDistanceKm = 0;
 window._custManualDistance = false;
+
+function buildCustGoogleMapsUrl(address) {
+  const dest = encodeURIComponent(String(address || '').trim());
+  const origin = encodeURIComponent(CAINTA_GMAPS_ORIGIN);
+  return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${dest}&travelmode=driving`;
+}
 
 function getTransportDetails() {
   const distInput = document.getElementById('distance-km');
   const raw = distInput ? String(distInput.value || '').trim() : '';
   const parsed = raw !== '' ? Number(raw) : Number(window._estimatedDistanceKm || 0);
   const km = Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 10) / 10 : 0;
-  const excessKm = Math.max(0, Math.ceil(km - CAINTA_FREE_KM));
-  const excessFee = excessKm * TRANSPORT_EXCESS_RATE;
+  const excessKm = Math.max(0, Math.round((km - CAINTA_FREE_KM) * 10) / 10);
+  const excessBlocks = excessKm > 0 ? Math.ceil(excessKm / EXCESS_BLOCK_KM) : 0;
+  const excessFee = excessBlocks * EXCESS_BLOCK_FEE;
   const transportFee = CAINTA_BASE_FEE + excessFee;
-  return { distanceKm: km, excessKm, excessFee, transportFee };
+  return { distanceKm: km, excessKm, excessBlocks, excessFee, transportFee };
 }
 
 function updateTransportPreview() {
   const el = document.getElementById('transport-preview');
   if (!el) return;
   const t = getTransportDetails();
-  if (t.excessKm > 0) {
-    el.textContent = `Transport Fee: \u20b1${t.transportFee.toLocaleString('en-PH')} (${t.distanceKm} km from Cainta: \u20b1500 base + ${t.excessKm} excess km \u00d7 \u20b140)`;
+  if (t.excessBlocks > 0) {
+    el.textContent = `Transport Fee: \u20b1${t.transportFee.toLocaleString('en-PH')} (${t.distanceKm} km from Cainta: \u20b1500 base within 20 km + ${t.excessBlocks} \u00d7 10km tier \u00d7 \u20b1250)`;
   } else {
-    el.textContent = `Transport Fee: \u20b1${CAINTA_BASE_FEE} (${t.distanceKm > 0 ? t.distanceKm + ' km — ' : ''}within 30 km Cainta base)`;
+    el.textContent = `Transport Fee: \u20b1${CAINTA_BASE_FEE} (${t.distanceKm > 0 ? t.distanceKm + ' km from Cainta \u2014 ' : ''}within 20 km Cainta base)`;
   }
 }
 
@@ -1261,10 +1388,15 @@ function getSelectedPackageDetails() {
   const basePrice = parseFloat(opt?.dataset?.price || 0);
   const basePax = parseInt(opt?.dataset?.max || 0, 10) || 0;
   const menuLimit = Math.max(0, parseInt(opt?.dataset?.limit || '0', 10) || 0);
+  const dessertLimit = Math.max(0, parseInt(opt?.dataset?.dessertLimit || '0', 10) || 0);
   const addGuests = Math.max(0, parseInt(document.getElementById('additional-guests')?.value || '0', 10) || 0);
   const chosenMainDishes = getSelectedMainDishes();
-  const extraDishNames = menuLimit > 0 ? chosenMainDishes.slice(menuLimit) : [];
-  const extraMenuItems = extraDishNames.map(name => ({ name, price: getScaledDishPrice(name, basePax || 50) }));
+  const chosenDesserts = dessertLimit > 0
+    ? getSelectedDessertDishes()
+    : customerDishes.filter(d => String(d.category || '').toLowerCase() === 'dessert').map(d => d.name);
+  const extraMainNames = menuLimit > 0 ? chosenMainDishes.slice(menuLimit) : [];
+  const extraDessertNames = dessertLimit > 0 ? chosenDesserts.slice(dessertLimit) : [];
+  const extraMenuItems = [...extraMainNames, ...extraDessertNames].map(name => ({ name, price: getScaledDishPrice(name, basePax || 50) }));
   const extraMenus = extraMenuItems.length;
   const extraMenuCost = extraMenuItems.reduce((sum, item) => sum + item.price, 0);
   const t = getTransportDetails();
@@ -1274,13 +1406,16 @@ function getSelectedPackageDetails() {
     basePrice,
     basePax,
     menuLimit,
+    dessertLimit,
     addGuests,
     chosenMainDishes,
+    chosenDesserts,
     extraMenuItems,
     extraMenus,
     extraMenuCost,
     distanceKm: t.distanceKm,
     excessKm: t.excessKm,
+    excessBlocks: t.excessBlocks,
     excessFee: t.excessFee,
     transportFee: t.transportFee,
     adjustedPrice
@@ -1448,6 +1583,43 @@ function escHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function toggleCustMapPreview() {
+  const frameWrap = document.getElementById('cust-gmaps-frame-wrap');
+  const btn = document.getElementById('cust-gmaps-toggle-btn');
+  if (!frameWrap) return;
+  const open = frameWrap.style.display === 'none';
+  frameWrap.style.display = open ? 'block' : 'none';
+  if (btn) btn.textContent = open ? 'Hide Map Preview' : 'Preview on Map';
+}
+
+function updateAddressMapBox(rawAddr, result) {
+  const box = document.getElementById('address-gmaps-box');
+  if (!box) return;
+  const addr = String(rawAddr || '').trim();
+  if (!addr || !result || !result.valid) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  const routeUrl = result.googleMapsUrl || buildCustGoogleMapsUrl(addr);
+  const embedSrc = `https://maps.google.com/maps?q=${encodeURIComponent(addr)}&t=&z=14&ie=UTF8&iwloc=&output=embed`;
+  const distText = typeof result.distanceKm === 'number'
+    ? `Est. ${result.distanceKm} km from Cainta, Rizal`
+    : 'Route from Cainta, Rizal';
+  box.style.display = 'block';
+  box.innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:#f8f4ec;border:1px solid #e2d2b4;font-size:12.5px;color:#4a371c">
+      <span>&#128205; <strong>Google Maps Linked:</strong> ${escHtml(distText)}</span>
+      <span style="display:flex;gap:8px;align-items:center">
+        <a href="${escHtml(routeUrl)}" target="_blank" rel="noopener noreferrer" style="color:#92400e;font-weight:700;text-decoration:underline">Open Route &#8599;</a>
+        <button type="button" id="cust-gmaps-toggle-btn" onclick="toggleCustMapPreview()" style="padding:3px 9px;border-radius:6px;border:1px solid #d4b886;background:#fff;color:#5a3e1b;font-size:12px;font-weight:600;cursor:pointer">Preview on Map</button>
+      </span>
+    </div>
+    <div id="cust-gmaps-frame-wrap" style="display:none;margin-top:8px;border-radius:10px;overflow:hidden;border:1px solid #e2d2b4">
+      <iframe src="${embedSrc}" width="100%" height="210" style="border:0;display:block" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Google Maps Venue Preview"></iframe>
+    </div>`;
+}
+
 // Server-side validator is the source of truth; this only shows the result early.
 async function checkAddress() {
   const input = document.getElementById('address');
@@ -1472,6 +1644,7 @@ async function checkAddress() {
       if (distInput) distInput.value = result.distanceKm;
       updateCustomerPricing();
     }
+    updateAddressMapBox(input.value, result);
     return result.valid;
   } catch (e) {
     return true;
@@ -1485,6 +1658,8 @@ document.getElementById('address').addEventListener('blur', () => { if (document
 document.getElementById('address').addEventListener('input', () => {
   document.getElementById('address').setCustomValidity('');
   document.getElementById('address-msg').style.display = 'none';
+  const box = document.getElementById('address-gmaps-box');
+  if (box) { box.style.display = 'none'; box.innerHTML = ''; }
   window._custManualDistance = false;
 });
 
@@ -1607,6 +1782,15 @@ function minBookingStr() {
   return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`;
 }
 
+function custCalStatusKey(r) {
+  const s = String(r?.status || 'pending').toLowerCase();
+  if (s === 'cancelled') return 'cancelled';
+  if (s === 'completed') return 'completed';
+  if (r?.requestType === 'reschedule' && String(r?.requestDecision || '').toLowerCase() === 'approved') return 'rescheduled';
+  if (s === 'confirmed') return 'confirmed';
+  return 'pending';
+}
+
 async function loadCustCalBookings() {
   try {
     const res = await fetch('/bookings');
@@ -1614,7 +1798,7 @@ async function loadCustCalBookings() {
     custCalAllBookings = await res.json();
     custCalBookedDates = new Set(
       custCalAllBookings
-        .filter(r => (r.status || '').toLowerCase() === 'confirmed')
+        .filter(r => ['confirmed', 'rescheduled'].includes(custCalStatusKey(r)))
         .map(r => r.eventDate ? r.eventDate.split('T')[0] : '')
         .filter(Boolean)
     );
@@ -1636,23 +1820,45 @@ function renderCustCalendar() {
   const firstDay    = new Date(custCalYear, custCalMonth, 1).getDay();
   const daysInMonth = new Date(custCalYear, custCalMonth + 1, 0).getDate();
   const todayStr    = custCalTodayStr();
+  const byDate = {};
+  custCalAllBookings.forEach(r => {
+    const ds = r.eventDate ? String(r.eventDate).split('T')[0] : '';
+    if (!ds) return;
+    if (!byDate[ds]) byDate[ds] = [];
+    byDate[ds].push(r);
+  });
 
   for (let i = 0; i < firstDay; i++) html += '<div></div>';
 
   for (let d = 1; d <= daysInMonth; d++) {
     const dateStr  = `${custCalYear}-${String(custCalMonth + 1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
     const isToday  = dateStr === todayStr;
-    const isBooked = custCalBookedDates.has(dateStr);
+    const dayEvents = byDate[dateStr] || [];
+    const keys = dayEvents.map(custCalStatusKey);
+    const hasPending     = keys.includes('pending');
+    const hasConfirmed   = keys.includes('confirmed');
+    const hasCompleted   = keys.includes('completed');
+    const hasCancelled   = keys.includes('cancelled');
+    const hasRescheduled = keys.includes('rescheduled');
 
     let cls = 'cust-cal-cell';
-    if (isToday)  cls += ' cust-cal-today';
-    if (isBooked) cls += ' cust-cal-booked';
+    if (isToday)             cls += ' cust-cal-today';
+    else if (hasRescheduled) cls += ' cust-cal-rescheduled';
+    else if (hasConfirmed)   cls += ' cust-cal-confirmed';
+    else if (hasPending)     cls += ' cust-cal-pending';
+    else if (hasCompleted)   cls += ' cust-cal-completed';
+    else if (hasCancelled)   cls += ' cust-cal-cancelled';
 
-    const dot = isBooked ? '<span class="cust-cal-dot"></span>' : '';
+    let dots = '';
+    if (hasPending)     dots += '<span class="cust-cal-dot dot-pending" title="Pending"></span>';
+    if (hasConfirmed)   dots += '<span class="cust-cal-dot dot-confirmed" title="Confirmed"></span>';
+    if (hasCompleted)   dots += '<span class="cust-cal-dot dot-completed" title="Completed"></span>';
+    if (hasCancelled)   dots += '<span class="cust-cal-dot dot-cancelled" title="Cancelled"></span>';
+    if (hasRescheduled) dots += '<span class="cust-cal-dot dot-rescheduled" title="Rescheduled"></span>';
 
     html += `<div class="${cls}" onclick="custCalSelectDay('${dateStr}')">
       <span class="cust-cal-num">${d}</span>
-      <div class="cust-cal-dots">${dot}</div>
+      <div class="cust-cal-dots">${dots}</div>
     </div>`;
   }
 
@@ -1684,21 +1890,32 @@ function custCalSelectDay(dateStr) {
   const isPast   = dateStr < todayStr;
   const isTooSoon = !isPast && dateStr < minBookingStr();
 
-  
-  const dayEvents = custCalAllBookings.filter(
-    r => r.eventDate && r.eventDate.split('T')[0] === dateStr && (r.status || '').toLowerCase() === 'confirmed'
+  const statusMeta = {
+    pending:     { label: 'Pending',     color: '#b45309', bg: '#fff3dc', border: '#f59e0b' },
+    confirmed:   { label: 'Confirmed',   color: '#1d4ed8', bg: '#e8f0fe', border: '#2563eb' },
+    completed:   { label: 'Completed',   color: '#15803d', bg: '#dcfce7', border: '#16a34a' },
+    cancelled:   { label: 'Cancelled',   color: '#b91c1c', bg: '#fee2e2', border: '#dc2626' },
+    rescheduled: { label: 'Rescheduled', color: '#6d28d9', bg: '#f3e8ff', border: '#7c3aed' }
+  };
+  const allDayEvents = custCalAllBookings.filter(
+    r => r.eventDate && r.eventDate.split('T')[0] === dateStr
   );
+  const eventSummaryHtml = allDayEvents.map(r => {
+    const sk = custCalStatusKey(r);
+    const st = statusMeta[sk] || statusMeta.pending;
+    return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;margin-top:6px;padding:4px 8px;border-radius:6px;background:${st.bg};border:1px solid ${st.border}">
+      <span>${escHtml(r.eventType || 'Event')} &mdash; ${r.guests || 0} pax</span>
+      <strong style="color:${st.color}">${st.label}</strong>
+    </div>`;
+  }).join('');
 
   if (isBooked) {
-    const eventLines = dayEvents.map(r =>
-      `<div style="font-size:12px;color:var(--muted);margin-top:4px">&#8226; ${r.eventType || 'Event'} &mdash; ${r.guests || 0} pax</div>`
-    ).join('');
     detail.innerHTML = `<div class="cust-cal-booked-notice">
       <span>&#128197;</span>
-      <div>
+      <div style="flex:1">
         <strong>${label}</strong>
-        <p>This date is already reserved and unavailable.</p>
-        ${eventLines}
+        <p>This date already has a confirmed/rescheduled reservation.</p>
+        ${eventSummaryHtml}
         <p class="cust-cal-notice-sub">Please choose another date.</p>
         <button class="cust-cal-book-btn" onclick="goToBooking()">Pick Another Date</button>
       </div>
@@ -1706,25 +1923,28 @@ function custCalSelectDay(dateStr) {
   } else if (isPast) {
     detail.innerHTML = `<div class="cust-cal-avail-notice">
       <span>&#128198;</span>
-      <div>
+      <div style="flex:1">
         <strong>${label}</strong>
         <p>This date has already passed.</p>
+        ${eventSummaryHtml}
       </div>
     </div>`;
   } else if (isTooSoon) {
     detail.innerHTML = `<div class="cust-cal-avail-notice">
       <span>&#9203;</span>
-      <div>
+      <div style="flex:1">
         <strong>${label}</strong>
         <p>Bookings need at least 3 days notice. The earliest date you can book is ${new Date(minBookingStr() + 'T00:00:00').toLocaleDateString('en-PH', { month:'long', day:'numeric', year:'numeric' })}.</p>
+        ${eventSummaryHtml}
       </div>
     </div>`;
   } else {
     detail.innerHTML = `<div class="cust-cal-avail-notice">
       <span>&#9989;</span>
-      <div>
+      <div style="flex:1">
         <strong>${label}</strong>
         <p>This date is available! Book now to reserve your event.</p>
+        ${eventSummaryHtml}
         <button class="cust-cal-book-btn" onclick="goToBooking('${dateStr}')">
           Book This Date
         </button>
@@ -1952,8 +2172,8 @@ async function renderCustomerBookings() {
             <div><strong>Date:</strong> ${date}${booking.eventTime ? ' at ' + escHtml(String(booking.eventTime).slice(0, 5)) : ''}</div>
             <div><strong>Guests:</strong> ${booking.guests || 0}</div>
             <div><strong>Phone:</strong> ${booking.phone || 'N/A'}</div>
-            <div><strong>Address:</strong> ${escHtml(booking.address || 'N/A')}</div>
-            <div><strong>Transport Fee:</strong> &#8369;${Number(booking.transport_fee != null ? booking.transport_fee : 500).toLocaleString('en-PH')}${Number(booking.distance_km) > 0 ? ` (${Number(booking.distance_km)} km from Cainta)` : ' (Cainta 30 km base)'}</div>
+            <div><strong>Address:</strong> ${escHtml(booking.address || 'N/A')}${booking.address ? ` <a href="${escHtml(buildCustGoogleMapsUrl(booking.address))}" target="_blank" rel="noopener noreferrer" style="color:#92400e;font-weight:600;font-size:12px;margin-left:6px;text-decoration:underline">Google Maps &#8599;</a>` : ''}</div>
+            <div><strong>Transport Fee:</strong> &#8369;${Number(booking.transport_fee != null ? booking.transport_fee : 500).toLocaleString('en-PH')}${Number(booking.distance_km) > 0 ? ` (${Number(booking.distance_km)} km from Cainta)` : ' (Cainta 20 km base)'}</div>
             ${booking.selected_menus ? `<div style="grid-column:1/-1;margin-top:4px">${formatCustSelectedMenus(booking.selected_menus)}</div>` : ''}
           </div>
           ${paymentSectionHtml(booking)}
@@ -2526,6 +2746,12 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
     resetBtn();
     return;
   }
+  if (pkgInfo.dessertLimit > 0 && pkgInfo.chosenDesserts.length < pkgInfo.dessertLimit) {
+    await showPopup('warning', 'Dessert selection incomplete', `Please select at least ${pkgInfo.dessertLimit} preferred desserts for ${data.package}.`);
+    document.getElementById('customer-menu-picker')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    resetBtn();
+    return;
+  }
   const paymentOption = document.querySelector('input[name="paymentOption"]:checked')?.value;
   if (!paymentOption) {
     await showPopup('warning', 'Payment option needed', 'Please choose Full payment or Down payment (20%).');
@@ -2541,12 +2767,16 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
   const finalPkgInfo = getSelectedPackageDetails();
   const pkgPrice = finalPkgInfo.adjustedPrice;
   const amountToPay = paymentOption === 'down' ? Math.round(pkgPrice * 0.2) : pkgPrice;
+  const dessertLine = finalPkgInfo.dessertLimit === 0
+    ? 'All Desserts Included'
+    : `Desserts: ${finalPkgInfo.chosenDesserts.join(', ')}`;
   const menuSummaryLine = finalPkgInfo.menuLimit === 0
-    ? 'All Main Courses & All Desserts Included'
-    : `${finalPkgInfo.chosenMainDishes.join(', ')} + All Desserts${finalPkgInfo.extraMenus > 0 ? ` (+${finalPkgInfo.extraMenus} extra menu = +₱${finalPkgInfo.extraMenuCost.toLocaleString('en-PH')})` : ''}`;
-  const transportConfirmNote = finalPkgInfo.excessKm > 0
-    ? `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm} km from Cainta — \u20b1500 base + ${finalPkgInfo.excessKm} km \u00d7 \u20b140)`
-    : `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm > 0 ? finalPkgInfo.distanceKm + ' km from Cainta — ' : ''}within 30 km Cainta base)`;
+    ? `All Main Courses & ${dessertLine}`
+    : `${finalPkgInfo.chosenMainDishes.join(', ')} | ${dessertLine}${finalPkgInfo.extraMenus > 0 ? ` (+${finalPkgInfo.extraMenus} extra = +₱${finalPkgInfo.extraMenuCost.toLocaleString('en-PH')})` : ''}`;
+  const transportConfirmNote = finalPkgInfo.excessBlocks > 0
+    ? `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm} km from Cainta \u2014 \u20b1500 within 20 km + ${finalPkgInfo.excessBlocks} \u00d7 10km tier \u00d7 \u20b1250)`
+    : `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm > 0 ? finalPkgInfo.distanceKm + ' km from Cainta \u2014 ' : ''}within 20 km Cainta base)`;
+  const confirmMapsUrl = buildCustGoogleMapsUrl(data.address);
   const confirmation = await Swal.fire({
     title: 'Confirm your booking',
     html: `<div style="text-align:left;line-height:1.9">
@@ -2557,7 +2787,7 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
       <div><strong>Transport Fee:</strong> ${escHtml(transportConfirmNote)}</div>
       <div><strong>Total Amount (incl. Transport):</strong> \u20b1${pkgPrice.toLocaleString('en-PH')}</div>
       <div><strong>Date:</strong> ${escHtml(data.eventDate)}${parsedTime ? ' at ' + escHtml(parsedTime.display) : ''}</div>
-      <div><strong>Venue:</strong> ${escHtml(data.address)}</div>
+      <div><strong>Venue:</strong> ${escHtml(data.address)} <a href="${escHtml(confirmMapsUrl)}" target="_blank" rel="noopener noreferrer" style="color:#92400e;font-weight:600;text-decoration:underline;margin-left:6px">View Route on Google Maps &#8599;</a></div>
       <div><strong>Payment:</strong> ${paymentOption === 'down' ? 'Down payment (20%)' : 'Full payment'} \u2014 \u20b1${amountToPay.toLocaleString('en-PH')}<br><small>Pay within 24 hours so staff can confirm your booking, or it will be cancelled.</small></div>
     </div>`,
     position: 'center',
@@ -2575,6 +2805,7 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
   Object.entries(data).forEach(([k, v]) => formData.append(k, v));
   formData.append('distanceKm', String(finalPkgInfo.distanceKm));
   formData.append('selectedMenus', JSON.stringify(finalPkgInfo.chosenMainDishes));
+  formData.append('selectedDesserts', JSON.stringify(finalPkgInfo.chosenDesserts));
   formData.append('paymentOption', paymentOption);
   formData.append('termsAccepted', document.getElementById('termsAccepted').checked ? 'true' : 'false');
   const receiptInput = document.getElementById('receipt-file');
@@ -2607,9 +2838,9 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
       loadCustCalBookings(); 
       renderCustomerBookings();
       if (result.awaitingPayment) {
-        showPopup('warning', 'Booking submitted — payment required within 24 hours', `Your booking is Pending. ${result.followUpOtpSent ? 'A follow-up email with your booking details and verification OTP has been sent to your Gmail. ' : ''}Please settle the payment through the GCash QR within 24 hours so our staff can confirm it, or the booking will be cancelled automatically.`);
+        showPopup('warning', 'Booking submitted — payment required within 24 hours', `Your booking is Pending. ${result.bookingNotificationSent || result.followUpOtpSent ? 'A confirmation reminder with your complete booking details has been sent to your Gmail. ' : ''}Please settle the payment through the GCash QR within 24 hours so our staff can confirm it, or the booking will be cancelled automatically.`);
       } else {
-        showPopup('success', 'Booking submitted', `${result.followUpOtpSent ? 'A follow-up email with your booking details and verification OTP has been sent to your Gmail. ' : ''}Your payment proof is being verified by our staff.`);
+        showPopup('success', 'Booking submitted', `${result.bookingNotificationSent || result.followUpOtpSent ? 'A confirmation reminder with your complete booking details has been sent to your Gmail. ' : ''}Your payment proof is being verified by our staff.`);
       }
       setTimeout(() => {
         btn.disabled = false;

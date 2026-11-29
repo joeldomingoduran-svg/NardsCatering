@@ -300,10 +300,19 @@ section{scroll-margin-top:72px}
 .cust-cal-cell:hover{background:var(--linen);border-color:var(--border)}
 .cust-cal-num{font-size:13px;font-weight:500;color:var(--text);line-height:1}
 .cust-cal-dots{display:flex;gap:3px;margin-top:4px}
-.cust-cal-dot{width:6px;height:6px;border-radius:50%;background:var(--gold);display:inline-block}
+.cust-cal-dot{width:7px;height:7px;border-radius:50%;background:#2563eb;display:inline-block}
+.cust-cal-dot.dot-pending,.dot-pending{background:#f59e0b}
+.cust-cal-dot.dot-confirmed,.dot-confirmed{background:#2563eb}
+.cust-cal-dot.dot-completed,.dot-completed{background:#16a34a}
+.cust-cal-dot.dot-cancelled,.dot-cancelled{background:#dc2626}
+.cust-cal-dot.dot-rescheduled,.dot-rescheduled{background:#7c3aed}
 .cust-cal-today{background:var(--gold-light) !important;border-color:var(--gold) !important}
 .cust-cal-today .cust-cal-num{color:var(--gold-dark);font-weight:700}
-.cust-cal-booked{background:rgba(200,115,80,0.07)}
+.cust-cal-booked,.cust-cal-confirmed{background:rgba(37,99,235,0.13);border-color:rgba(37,99,235,0.4) !important}
+.cust-cal-pending{background:rgba(245,158,11,0.14);border-color:rgba(245,158,11,0.42) !important}
+.cust-cal-completed{background:rgba(22,163,74,0.13);border-color:rgba(22,163,74,0.4) !important}
+.cust-cal-cancelled{background:rgba(220,38,38,0.11);border-color:rgba(220,38,38,0.36) !important}
+.cust-cal-rescheduled{background:rgba(124,58,237,0.14);border-color:rgba(124,58,237,0.42) !important}
 .cust-cal-selected{background:var(--dark) !important;border-color:var(--dark) !important}
 .cust-cal-selected .cust-cal-num{color:var(--gold) !important;font-weight:700}
 
@@ -311,9 +320,9 @@ section{scroll-margin-top:72px}
 .cust-cal-legend{background:var(--warm-card);border:1px solid var(--border);border-radius:var(--radius-sm);padding:18px;box-shadow:var(--shadow-sm);display:flex;flex-direction:column;gap:10px}
 .cust-leg-item{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text)}
 .cust-leg-dot{width:10px;height:10px;border-radius:50%;flex-shrink:0}
-.dot-booked{background:var(--gold)}
+.dot-booked{background:#2563eb}
 .dot-today{background:var(--gold-dark);border:2px solid var(--gold)}
-.dot-avail{background:var(--success)}
+.dot-avail{background:#16a34a}
 #cust-cal-detail{background:var(--warm-card);border:1px solid var(--border);border-radius:var(--radius-sm);padding:18px;box-shadow:var(--shadow-sm);min-height:100px;font-size:13px;color:var(--muted)}
 .cust-cal-booked-notice,.cust-cal-avail-notice{display:flex;gap:12px;align-items:flex-start}
 .cust-cal-booked-notice > span,.cust-cal-avail-notice > span{font-size:22px;flex-shrink:0}

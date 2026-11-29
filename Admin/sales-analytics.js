@@ -1,8 +1,35 @@
-// Shared by the Admin and Manager pages. Relies on the page globals: data, fmtMoney, auditEscape.
+// Admin Sales & Cash Flow Analytics. Relies on page globals: data, fmtMoney, auditEscape, API, openModal, closeModal, notify.
 const SALES_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const SALES_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 const salesIso = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+
+const _salesGlobal = typeof window !== 'undefined' ? window : globalThis;
+let salesExpensesCache = Array.isArray(_salesGlobal._salesExpensesCache) ? _salesGlobal._salesExpensesCache : [];
+let salesMovementsCache = Array.isArray(_salesGlobal._salesMovementsCache) ? _salesGlobal._salesMovementsCache : [];
+let salesDataFetchPromise = null;
+let salesDataLoaded = false;
+
+function refreshSalesFinancialData(force) {
+  if (typeof fetch !== 'function') return Promise.resolve();
+  if (salesDataFetchPromise && !force) return salesDataFetchPromise;
+  const apiBase = typeof API !== 'undefined' ? API : '';
+  salesDataFetchPromise = Promise.all([
+    fetch(`${apiBase}/settings/expenses`).then(r => (r.ok ? r.json() : [])).catch(() => []),
+    fetch(`${apiBase}/inventory/movements?limit=500`).then(r => (r.ok ? r.json() : [])).catch(() => [])
+  ]).then(([expenses, movements]) => {
+    salesExpensesCache = Array.isArray(expenses) ? expenses : [];
+    salesMovementsCache = Array.isArray(movements) ? movements : [];
+    _salesGlobal._salesExpensesCache = salesExpensesCache;
+    _salesGlobal._salesMovementsCache = salesMovementsCache;
+    salesDataLoaded = true;
+    salesDataFetchPromise = null;
+    if (document.getElementById('sales-month-chart')) renderSalesAnalytics();
+  }).catch(() => {
+    salesDataFetchPromise = null;
+  });
+  return salesDataFetchPromise;
+}
 
 // Monday of the week containing the given date.
 function salesWeekStart(date) {
@@ -11,9 +38,16 @@ function salesWeekStart(date) {
   return d;
 }
 
+function salesKeyForDateStr(dateStr, period) {
+  const raw = String(dateStr || '').slice(0, 10);
+  if (period === 'weekly') return raw;
+  if (period === 'yearly') return raw.slice(0, 4);
+  return raw.slice(0, 7);
+}
+
 // Builds the chart buckets and the bookings that fall inside the selected period.
 function salesBuckets(period) {
-  const all = data.bookings;
+  const all = Array.isArray(data && data.bookings) ? data.bookings : [];
   if (period === 'weekly') {
     const weekInput = document.getElementById('sales-week');
     if (!weekInput.value) weekInput.value = salesIso(new Date());
@@ -24,19 +58,32 @@ function salesBuckets(period) {
       return { label, key: salesIso(day), title: label + ' ' + salesIso(day) };
     });
     const keyOf = (b) => String(b.date || '').slice(0, 10);
-    const end = salesIso(new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6));
-    return { buckets, keyOf, inRange: all.filter(b => keyOf(b) >= salesIso(start) && keyOf(b) <= end), range: salesIso(start) + ' to ' + end, unit: 'Day' };
+    const startKey = salesIso(start);
+    const endKey = salesIso(new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6));
+    const dateInRange = (dateStr) => {
+      const k = String(dateStr || '').slice(0, 10);
+      return k >= startKey && k <= endKey;
+    };
+    return { buckets, keyOf, dateInRange, inRange: all.filter(b => dateInRange(b.date)), range: startKey + ' to ' + endKey, unit: 'Day' };
   }
   if (period === 'yearly') {
     const keyOf = (b) => String(b.date || '').slice(0, 4);
-    const years = [...new Set(all.map(keyOf).filter(k => /^\d{4}$/.test(k)))];
+    const allDates = [
+      ...all.map(keyOf),
+      ...salesExpensesCache.map(e => String(e.expenseDate || e.expense_date || '').slice(0, 4)),
+      ...salesMovementsCache.map(mv => String(mv.created_at || mv.createdAt || '').slice(0, 4))
+    ].filter(k => /^\d{4}$/.test(k));
+    const years = [...new Set(allDates)];
     const current = String(new Date().getFullYear());
     if (!years.includes(current)) years.push(current);
     const buckets = years.sort().map(y => ({ label: y, key: y, title: y }));
-    return { buckets, keyOf, inRange: all.filter(b => /^\d{4}$/.test(keyOf(b))), range: 'All years', unit: 'Year' };
+    const dateInRange = (dateStr) => /^\d{4}$/.test(String(dateStr || '').slice(0, 4));
+    return { buckets, keyOf, dateInRange, inRange: all.filter(b => dateInRange(b.date)), range: 'All years', unit: 'Year' };
   }
   const yearSelect = document.getElementById('sales-year');
-  const years = [...new Set(all.map(b => Number(String(b.date || '').slice(0, 4))).filter(Boolean))].sort((a, b) => b - a);
+  const bookingYears = all.map(b => Number(String(b.date || '').slice(0, 4))).filter(Boolean);
+  const expYears = salesExpensesCache.map(e => Number(String(e.expenseDate || e.expense_date || '').slice(0, 4))).filter(Boolean);
+  const years = [...new Set([...bookingYears, ...expYears])].sort((a, b) => b - a);
   const currentYear = new Date().getFullYear();
   if (!years.includes(currentYear)) years.unshift(currentYear);
   const previous = Number(yearSelect.value);
@@ -45,17 +92,31 @@ function salesBuckets(period) {
   const year = Number(yearSelect.value);
   const keyOf = (b) => String(b.date || '').slice(0, 7);
   const buckets = SALES_MONTHS.map((label, i) => ({ label, key: year + '-' + String(i + 1).padStart(2, '0'), title: label + ' ' + year }));
-  return { buckets, keyOf, inRange: all.filter(b => String(b.date || '').slice(0, 4) === String(year)), range: String(year), unit: 'Month' };
+  const dateInRange = (dateStr) => String(dateStr || '').slice(0, 4) === String(year);
+  return { buckets, keyOf, dateInRange, inRange: all.filter(b => dateInRange(b.date)), range: String(year), unit: 'Month' };
 }
 
-function salesBarChart(buckets, values, formatter, extraClass) {
-  const max = Math.max(...values, 1);
-  return buckets.map((b, i) => `
-    <div class="sales-bar-col" title="${b.title}: ${formatter(values[i])}">
-      <div class="sales-bar-value">${values[i] ? formatter(values[i]) : ''}</div>
-      <div class="sales-bar-track"><div class="sales-bar-fill ${extraClass}" style="height:${Math.round(values[i] / max * 100)}%"></div></div>
-      <div class="sales-bar-label">${b.label}</div>
-    </div>`).join('');
+function bookingMoneyInBreakdown(b) {
+  const totalAmount = Math.max(0, Number(b && b.amount) || 0);
+  const transportFee = Math.max(0, Number(b && b.transportFee) || 0);
+  const addCost = Math.max(0, Number(b && b.addCost) || 0);
+  const addGuestsCost = b && b.addGuestsCost != null
+    ? Math.max(0, Number(b.addGuestsCost) || 0)
+    : Math.max(0, (Number(b && b.addGuests) || 0) * 350);
+  const basePkg = b && b.basePkgAmount != null
+    ? Math.max(0, Number(b.basePkgAmount) || 0)
+    : Math.max(0, totalAmount - transportFee - addCost - addGuestsCost);
+  const damageFee = (b && b.status === 'Completed' && b.damageFeePaid && Number(b.damageFee) > 0)
+    ? Number(b.damageFee)
+    : 0;
+  return {
+    basePkg,
+    transportFee,
+    addCost,
+    addGuestsCost,
+    damageFee,
+    total: basePkg + transportFee + addCost + addGuestsCost + damageFee
+  };
 }
 
 function bookingRevenue(b) {
@@ -64,52 +125,363 @@ function bookingRevenue(b) {
   return base + dmg;
 }
 
+function computeInventoryCostLookup() {
+  const map = new Map();
+  const inv = Array.isArray(data && data.inventory) ? data.inventory : [];
+  inv.forEach(item => {
+    const cost = Math.max(0, Number(item.costPerUnit ?? item.cost_per_unit ?? 0) || 0);
+    if (item.id != null) map.set(String(item.id), cost);
+    if (item.name) map.set('name:' + String(item.name).toLowerCase(), cost);
+  });
+  return map;
+}
+
+function collectMoneyOutEntries(dateInRange) {
+  const entries = [];
+  const costLookup = computeInventoryCostLookup();
+
+  salesExpensesCache.forEach(exp => {
+    const d = String(exp.expenseDate || exp.expense_date || exp.createdAt || '').slice(0, 10);
+    if (!dateInRange(d)) return;
+    entries.push({
+      id: exp.id,
+      date: d,
+      category: exp.category || 'Other Business Expense',
+      description: exp.description || '',
+      amount: Math.max(0, Number(exp.amount) || 0),
+      source: 'expense',
+      deletable: true
+    });
+  });
+
+  salesMovementsCache.forEach(mv => {
+    const qty = Number(mv.change_qty) || 0;
+    const itemType = String(mv.item_type || '').toLowerCase();
+    if (qty <= 0 || itemType !== 'inventory') return;
+    const d = String(mv.created_at || mv.createdAt || '').slice(0, 10);
+    if (!dateInRange(d)) return;
+    const unitCost = costLookup.get(String(mv.item_id)) ?? costLookup.get('name:' + String(mv.item_name || '').toLowerCase()) ?? 0;
+    const totalCost = Math.round(qty * unitCost * 100) / 100;
+    if (totalCost <= 0) return;
+    entries.push({
+      id: 'mv-' + mv.id,
+      date: d,
+      category: 'Inventory Restock & Ingredients',
+      description: `${mv.item_name || 'Ingredient'} (+${qty} restocked${mv.reason ? ' · ' + mv.reason : ''})`,
+      amount: totalCost,
+      source: 'inventory_restock',
+      deletable: false
+    });
+  });
+
+  return entries.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+}
+
+function buildSmoothSvgPath(points, minY, maxY) {
+  if (!points.length) return '';
+  if (points.length === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i === 0 ? 0 : i - 1];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[i + 2 < points.length ? i + 2 : points.length - 1];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    let cp1y = p1.y + (p2.y - p0.y) / 6;
+    let cp2y = p2.y - (p3.y - p1.y) / 6;
+    const low = Math.min(p1.y, p2.y);
+    const high = Math.max(p1.y, p2.y);
+    cp1y = Math.max(minY, Math.min(maxY, Math.max(low, Math.min(high, cp1y))));
+    cp2y = Math.max(minY, Math.min(maxY, Math.max(low, Math.min(high, cp2y))));
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+function salesFormatAxisVal(v, isCurrency) {
+  if (!isCurrency) return String(Math.round(v));
+  const abs = Math.abs(v);
+  const sign = v < 0 ? '-' : '';
+  if (abs >= 1000000) return sign + '\u20b1' + (abs / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
+  if (abs >= 1000) return sign + '\u20b1' + (abs / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+  return sign + '\u20b1' + Math.round(abs);
+}
+
+_salesGlobal._salesHoverPoint = function (chartId, idx) {
+  const tip = document.getElementById(chartId + '-tooltip');
+  const store = _salesGlobal._salesChartTooltipData && _salesGlobal._salesChartTooltipData[chartId];
+  if (!tip || !store || !store[idx]) return;
+  tip.innerHTML = store[idx];
+  const container = document.getElementById(chartId);
+  if (container) {
+    container.querySelectorAll('.sales-svg-guide').forEach((line, i) => {
+      line.setAttribute('opacity', i === idx ? '0.9' : '0');
+    });
+  }
+};
+
+function salesLineChart(chartId, buckets, seriesList, options) {
+  const isCurrency = Boolean(options && options.isCurrency);
+  const formatter = (options && options.formatter) || fmtMoney;
+  const safeId = String(chartId || 'chart').replace(/[^a-zA-Z0-9_-]/g, '');
+
+  const allVals = seriesList.flatMap(s => s.values);
+  let rawMin = Math.min(0, ...allVals);
+  let rawMax = Math.max(isCurrency ? 1000 : 4, ...allVals);
+  if (rawMax === rawMin) rawMax = rawMin + (isCurrency ? 1000 : 4);
+  const span = rawMax - rawMin;
+  const maxVal = rawMax + span * 0.08;
+  const minVal = rawMin < 0 ? rawMin - span * 0.08 : 0;
+
+  const W = 820;
+  const H = 225;
+  const pad = { top: 18, right: 24, bottom: 34, left: 68 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+  const yOf = (val) => pad.top + ((maxVal - val) / (maxVal - minVal || 1)) * plotH;
+  const xOf = (i) => (buckets.length <= 1 ? pad.left + plotW / 2 : pad.left + (i / (buckets.length - 1)) * plotW);
+  const zeroY = Math.max(pad.top, Math.min(pad.top + plotH, yOf(0)));
+
+  // Y grid ticks (5 levels)
+  const ticks = [];
+  for (let t = 0; t <= 4; t++) {
+    const val = minVal + ((maxVal - minVal) * t) / 4;
+    const y = yOf(val);
+    ticks.push(`
+      <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="${Math.abs(val) < 0.01 ? '#c9b38c' : '#eadfcd'}" stroke-dasharray="${Math.abs(val) < 0.01 ? '' : '4 4'}" stroke-width="1"/>
+      <text x="${pad.left - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#6f5d44">${auditEscape(salesFormatAxisVal(val, isCurrency))}</text>`);
+  }
+
+  // Tooltip payloads per bucket
+  _salesGlobal._salesChartTooltipData = _salesGlobal._salesChartTooltipData || {};
+  const tooltipList = buckets.map((b, i) => {
+    const parts = seriesList.map(s => `<span style="color:${s.color};font-weight:700">${auditEscape(s.label)}: ${auditEscape(formatter(s.values[i] || 0))}</span>`);
+    return `<strong>${auditEscape(b.title)}:</strong> ${parts.join(' &middot; ')}`;
+  });
+  _salesGlobal._salesChartTooltipData[safeId] = tooltipList;
+
+  const defaultIdx = (() => {
+    for (let i = buckets.length - 1; i >= 0; i--) {
+      if (seriesList.some(s => (s.values[i] || 0) !== 0)) return i;
+    }
+    return Math.max(0, buckets.length - 1);
+  })();
+
+  const defs = seriesList.map((s, idx) => s.area ? `
+    <linearGradient id="${safeId}-grad-${idx}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${s.color}" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="${s.color}" stop-opacity="0.02"/>
+    </linearGradient>` : '').join('');
+
+  const paths = seriesList.map((s, idx) => {
+    const pts = buckets.map((_, i) => ({ x: xOf(i), y: yOf(s.values[i] || 0) }));
+    const linePath = buildSmoothSvgPath(pts, pad.top, pad.top + plotH);
+    const areaPath = s.area && pts.length
+      ? `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${zeroY.toFixed(1)} L ${pts[0].x.toFixed(1)} ${zeroY.toFixed(1)} Z`
+      : '';
+    const dots = pts.map((p, i) => `
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${s.values[i] ? 4.5 : 3}" fill="#fffdf8" stroke="${s.color}" stroke-width="2.5">
+        <title>${auditEscape(bLabel(buckets[i], s, formatter(s.values[i] || 0)))}</title>
+      </circle>`).join('');
+    return `
+      ${areaPath ? `<path d="${areaPath}" fill="url(#${safeId}-grad-${idx})"/>` : ''}
+      <path d="${linePath}" fill="none" stroke="${s.color}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"${s.dashed ? ' stroke-dasharray="6 4"' : ''}/>
+      ${dots}`;
+  }).join('');
+
+  const stepW = buckets.length > 1 ? plotW / (buckets.length - 1) : plotW;
+  const hitZones = buckets.map((b, i) => {
+    const x = xOf(i);
+    const zoneX = Math.max(pad.left, x - stepW / 2);
+    const zoneW = Math.min(W - pad.right, x + stepW / 2) - zoneX;
+    return `
+      <line class="sales-svg-guide" x1="${x.toFixed(1)}" y1="${pad.top}" x2="${x.toFixed(1)}" y2="${pad.top + plotH}" stroke="#b89352" stroke-width="1.2" stroke-dasharray="3 3" opacity="${i === defaultIdx ? '0.9' : '0'}"/>
+      <text x="${x.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5a4526">${auditEscape(b.label)}</text>
+      <rect x="${zoneX.toFixed(1)}" y="${pad.top}" width="${Math.max(10, zoneW).toFixed(1)}" height="${plotH + 22}" fill="transparent" style="cursor:pointer" onmouseenter="_salesHoverPoint('${safeId}', ${i})" onclick="_salesHoverPoint('${safeId}', ${i})"/>`;
+  }).join('');
+
+  const legend = seriesList.map(s => {
+    const total = s.values.reduce((acc, v) => acc + (Number(v) || 0), 0);
+    return `<span class="sales-legend-pill"><span class="sales-legend-dot" style="background:${s.color}"></span>${auditEscape(s.label)}: <strong>${auditEscape(formatter(total))}</strong></span>`;
+  }).join('');
+
+  return `
+    <div class="sales-line-header">
+      <div class="sales-line-legend">${legend}</div>
+      <div class="sales-line-tooltip" id="${safeId}-tooltip">${tooltipList[defaultIdx] || 'Hover or click a point to inspect details'}</div>
+    </div>
+    <svg class="sales-line-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${auditEscape(options && options.ariaLabel || 'Line Chart')}">
+      <defs>${defs}</defs>
+      ${ticks.join('')}
+      ${paths}
+      ${hitZones}
+    </svg>`;
+}
+
+function bLabel(bucket, series, formatted) {
+  return `${bucket.title} — ${series.label}: ${formatted}`;
+}
+
+function renderProgressRows(containerId, items, totalBase, footerNote) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  const denom = totalBase > 0 ? totalBase : 1;
+  const rowsHtml = items.map(item => {
+    const pct = totalBase > 0 ? Math.round((item.amount / denom) * 1000) / 10 : 0;
+    return `<div class="sales-source-row">
+      <div class="sales-source-head">
+        <span><strong>${auditEscape(item.label)}</strong> <span class="sales-source-meta">(${pct}%)</span></span>
+        <strong style="color:${item.color || 'var(--dark)'}">${fmtMoney(item.amount)}</strong>
+      </div>
+      <div class="progress-bar"><div class="progress-fill" style="width:${Math.min(100, Math.round(pct))}%;background:${item.color || '#15803d'}"></div></div>
+    </div>`;
+  }).join('');
+  el.innerHTML = rowsHtml + (footerNote || '');
+}
+
 function renderSalesAnalytics() {
-  const period = document.getElementById('sales-period').value;
+  if (!salesDataLoaded && !salesDataFetchPromise && typeof fetch === 'function') {
+    refreshSalesFinancialData(false);
+  }
+  const periodEl = document.getElementById('sales-period');
+  if (!periodEl) return;
+  const period = periodEl.value;
   document.getElementById('sales-year').style.display = period === 'monthly' ? '' : 'none';
   document.getElementById('sales-week').style.display = period === 'weekly' ? '' : 'none';
 
-  const { buckets, keyOf, inRange, range, unit } = salesBuckets(period);
-  // Only completed bookings count as sales (including any paid damage fees).
+  const { buckets, keyOf, dateInRange, inRange, range, unit } = salesBuckets(period);
   const sold = inRange.filter(b => b.status === 'Completed');
+  const activeConfirmed = inRange.filter(b => b.status === 'Confirmed');
   const indexByKey = new Map(buckets.map((b, i) => [b.key, i]));
-  const revenue = new Array(buckets.length).fill(0);
-  const counts = new Array(buckets.length).fill(0);
-  inRange.forEach(b => { const i = indexByKey.get(keyOf(b)); if (i !== undefined) counts[i]++; });
-  sold.forEach(b => { const i = indexByKey.get(keyOf(b)); if (i !== undefined) revenue[i] += bookingRevenue(b); });
 
-  const totalDamageFees = sold.reduce((s, b) => s + (b.damageFeePaid && Number(b.damageFee) > 0 ? Number(b.damageFee) : 0), 0);
-  const totalRevenue = revenue.reduce((s, n) => s + n, 0);
-  const netProfit = Number((totalRevenue * 0.15).toFixed(2));
-  const best = revenue.indexOf(Math.max(...revenue));
+  const moneyIn = new Array(buckets.length).fill(0);
+  const moneyOut = new Array(buckets.length).fill(0);
+  const counts = new Array(buckets.length).fill(0);
+
+  let sumBasePkg = 0;
+  let sumTransport = 0;
+  let sumAddCost = 0;
+  let sumAddGuests = 0;
+  let sumDamageFees = 0;
+
+  inRange.forEach(b => {
+    const i = indexByKey.get(keyOf(b));
+    if (i !== undefined) counts[i]++;
+  });
+
+  sold.forEach(b => {
+    const bd = bookingMoneyInBreakdown(b);
+    sumBasePkg += bd.basePkg;
+    sumTransport += bd.transportFee;
+    sumAddCost += bd.addCost;
+    sumAddGuests += bd.addGuestsCost;
+    sumDamageFees += bd.damageFee;
+    const i = indexByKey.get(keyOf(b));
+    if (i !== undefined) moneyIn[i] += bd.total;
+  });
+
+  const outEntries = collectMoneyOutEntries(dateInRange);
+  outEntries.forEach(entry => {
+    const k = salesKeyForDateStr(entry.date, period);
+    const i = indexByKey.get(k);
+    if (i !== undefined) moneyOut[i] += entry.amount;
+  });
+
+  const netSeries = buckets.map((_, i) => Math.round((moneyIn[i] - moneyOut[i]) * 100) / 100);
+  const totalMoneyIn = moneyIn.reduce((s, n) => s + n, 0);
+  const totalMoneyOut = moneyOut.reduce((s, n) => s + n, 0);
+  const netProfit = Math.round((totalMoneyIn - totalMoneyOut) * 100) / 100;
+  const best = moneyIn.indexOf(Math.max(...moneyIn));
+
+  const confirmedDeposits = activeConfirmed.reduce((s, b) => {
+    if (!b.paid) return s;
+    const paidAmt = Number(b.amountDue) > 0 ? Number(b.amountDue) : (Number(b.dp) || 0);
+    return s + paidAmt;
+  }, 0);
+
   document.getElementById('sales-range').textContent = range;
   const totalEl = document.getElementById('sales-total');
-  totalEl.textContent = fmtMoney(totalRevenue);
+  totalEl.textContent = fmtMoney(totalMoneyIn);
   if (totalEl && totalEl.parentElement) {
     let dmgSub = totalEl.parentElement.querySelector('#sales-damage-sub');
-    if (totalDamageFees > 0) {
-      if (!dmgSub) {
-        dmgSub = document.createElement('div');
-        dmgSub.id = 'sales-damage-sub';
-        dmgSub.style.cssText = 'font-size:11px;color:var(--text-muted);margin-top:3px';
-        totalEl.parentElement.appendChild(dmgSub);
-      }
-      dmgSub.textContent = 'Incl. ' + fmtMoney(totalDamageFees) + ' paid damage fees';
-    } else if (dmgSub) {
-      dmgSub.textContent = '';
+    if (!dmgSub) {
+      dmgSub = document.createElement('div');
+      dmgSub.id = 'sales-damage-sub';
+      dmgSub.style.cssText = 'font-size:11px;color:var(--text-muted);margin-top:3px';
+      totalEl.parentElement.appendChild(dmgSub);
     }
+    const subNotes = [];
+    if (sumTransport > 0) subNotes.push(`Transport: ${fmtMoney(sumTransport)}`);
+    if (sumDamageFees > 0) subNotes.push(`Damages: ${fmtMoney(sumDamageFees)}`);
+    dmgSub.textContent = subNotes.join(' · ');
   }
-  const profitEl = document.getElementById('sales-profit');
-  if (profitEl) profitEl.textContent = fmtMoney(netProfit);
-  document.getElementById('sales-bookings').textContent = inRange.length;
-  document.getElementById('sales-avg').textContent = fmtMoney(sold.length ? Math.round(totalRevenue / sold.length) : 0);
-  document.getElementById('sales-best-label').textContent = 'Best ' + unit;
-  document.getElementById('sales-best').textContent = totalRevenue > 0 ? buckets[best].label : '-';
-  document.getElementById('sales-title-rev').textContent = '📈 Sales per ' + unit;
-  document.getElementById('sales-title-count').textContent = '🗓️ Bookings per ' + unit;
 
-  document.getElementById('sales-month-chart').innerHTML = salesBarChart(buckets, revenue, fmtMoney, '');
-  document.getElementById('sales-count-chart').innerHTML = salesBarChart(buckets, counts, (n) => String(n), 'sales-bar-alt');
+  const outEl = document.getElementById('sales-money-out');
+  if (outEl) outEl.textContent = fmtMoney(totalMoneyOut);
+
+  const profitEl = document.getElementById('sales-profit');
+  if (profitEl) {
+    profitEl.textContent = (netProfit < 0 ? '-' : '') + fmtMoney(Math.abs(netProfit));
+    profitEl.style.color = netProfit < 0 ? '#b42318' : '#1d4ed8';
+  }
+
+  document.getElementById('sales-bookings').textContent = inRange.length;
+  document.getElementById('sales-avg').textContent = fmtMoney(sold.length ? Math.round(totalMoneyIn / sold.length) : 0);
+  document.getElementById('sales-best-label').textContent = 'Best ' + unit;
+  document.getElementById('sales-best').textContent = totalMoneyIn > 0 ? buckets[best].label : '-';
+  document.getElementById('sales-title-rev').textContent = '📈 Financial Flow per ' + unit + ' (Money In vs Money Out & Net Profit)';
+  document.getElementById('sales-title-count').textContent = '🗓️ Bookings Trend per ' + unit;
+
+  document.getElementById('sales-month-chart').innerHTML = salesLineChart('sales-month-chart', buckets, [
+    { label: 'Money In (Sales)', color: '#15803d', values: moneyIn, area: true },
+    { label: 'Money Out (Costs)', color: '#b42318', values: moneyOut },
+    { label: 'Net Profit', color: '#1d4ed8', values: netSeries, dashed: true }
+  ], { isCurrency: true, formatter: fmtMoney, ariaLabel: 'Financial Flow Line Chart' });
+
+  document.getElementById('sales-count-chart').innerHTML = salesLineChart('sales-count-chart', buckets, [
+    { label: 'Total Bookings', color: '#9a6b24', values: counts, area: true }
+  ], { isCurrency: false, formatter: (n) => `${n} booking${n === 1 ? '' : 's'}`, ariaLabel: 'Bookings Line Chart' });
+
+  // Money In Sources breakdown
+  renderProgressRows('sales-money-in-sources', [
+    { label: 'Base Catering Packages', amount: sumBasePkg, color: '#15803d' },
+    { label: 'Transport Fees (Delivery & Setup)', amount: sumTransport, color: '#0284c7' },
+    { label: 'Additional Menus & Special Requests', amount: sumAddCost, color: '#9333ea' },
+    { label: 'Additional Guests (₱350/pax)', amount: sumAddGuests, color: '#d97706' },
+    { label: 'Paid Damage / Conflict Fees', amount: sumDamageFees, color: '#dc2626' }
+  ], totalMoneyIn, confirmedDeposits > 0
+    ? `<div class="sales-summary-note"><span><strong>Confirmed Deposits Held</strong> (Upcoming events)</span><strong>${fmtMoney(confirmedDeposits)}</strong></div>`
+    : `<div class="sales-summary-note"><span>Completed Events Included: <strong>${sold.length}</strong></span><span>Avg/Event: <strong>${fmtMoney(sold.length ? Math.round(totalMoneyIn / sold.length) : 0)}</strong></span></div>`);
+
+  // Money Out breakdown by category
+  const outByCat = new Map();
+  outEntries.forEach(e => {
+    outByCat.set(e.category, (outByCat.get(e.category) || 0) + e.amount);
+  });
+  const outItems = Array.from(outByCat.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([label, amount], idx) => ({
+      label,
+      amount,
+      color: idx === 0 ? '#b42318' : idx === 1 ? '#dc2626' : '#ea580c'
+    }));
+  if (!outItems.length) {
+    outItems.push({ label: 'No Money Out recorded for this period yet', amount: 0, color: '#9ca3af' });
+  }
+  renderProgressRows('sales-money-out-sources', outItems, totalMoneyOut, '');
+
+  const expTbody = document.getElementById('sales-expenses-tbody');
+  if (expTbody) {
+    expTbody.innerHTML = outEntries.length
+      ? outEntries.slice(0, 12).map(e => `<tr>
+          <td>${auditEscape(e.date)}</td>
+          <td><strong>${auditEscape(e.category)}</strong><br><small style="color:var(--text-muted)">${auditEscape(e.description || '—')}</small></td>
+          <td><strong style="color:#b42318">-${fmtMoney(e.amount)}</strong></td>
+          <td>${e.deletable ? `<button type="button" class="btn btn-outline btn-sm" onclick="deleteExpense(${Number(e.id)})" title="Delete expense">✕</button>` : '<small style="color:var(--text-muted)">Auto</small>'}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" style="color:var(--text-muted)">No recorded expenses or stock purchases for this period.</td></tr>';
+  }
 
   const statuses = ['Pending', 'Confirmed', 'Completed', 'Cancelled'];
   const statusCls = { Pending: 'fill-warning', Confirmed: 'fill-success', Completed: 'fill-success', Cancelled: 'fill-danger' };
@@ -135,22 +507,79 @@ function renderSalesAnalytics() {
     : '<tr><td colspan="3">No sales recorded for this period.</td></tr>';
 }
 
+function openExpenseModal() {
+  const descEl = document.getElementById('exp-desc');
+  const amtEl = document.getElementById('exp-amount');
+  const dateEl = document.getElementById('exp-date');
+  if (descEl) descEl.value = '';
+  if (amtEl) amtEl.value = '';
+  if (dateEl) dateEl.value = salesIso(new Date());
+  if (typeof openModal === 'function') openModal('expense-modal');
+}
+
+async function saveExpense() {
+  const category = document.getElementById('exp-cat')?.value || 'Other Business Expense';
+  const description = String(document.getElementById('exp-desc')?.value || '').trim();
+  const amount = Number(document.getElementById('exp-amount')?.value || 0);
+  const expenseDate = document.getElementById('exp-date')?.value || salesIso(new Date());
+  if (!description || !Number.isFinite(amount) || amount <= 0) {
+    if (typeof notify === 'function') notify('Please enter description and a valid amount greater than 0.', '⚠️');
+    return;
+  }
+  const apiBase = typeof API !== 'undefined' ? API : '';
+  try {
+    const res = await fetch(`${apiBase}/settings/expenses`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category, description, amount, expenseDate })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.error || 'Failed to save expense');
+    if (typeof closeModal === 'function') closeModal('expense-modal');
+    if (typeof notify === 'function') notify('Business Money Out recorded!', '✅');
+    await refreshSalesFinancialData(true);
+  } catch (e) {
+    if (typeof notify === 'function') notify(e.message || 'Could not save expense.', '❌');
+  }
+}
+
+async function deleteExpense(id) {
+  if (!id || typeof fetch !== 'function') return;
+  if (typeof confirm === 'function' && !confirm('Delete this Money Out entry?')) return;
+  const apiBase = typeof API !== 'undefined' ? API : '';
+  try {
+    const res = await fetch(`${apiBase}/settings/expenses/${Number(id)}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error('Delete failed');
+    if (typeof notify === 'function') notify('Expense removed.', '🗑️');
+    await refreshSalesFinancialData(true);
+  } catch (e) {
+    if (typeof notify === 'function') notify(e.message || 'Could not delete expense.', '❌');
+  }
+}
+
 function exportSalesData(format) {
   const period = document.getElementById('sales-period').value;
-  const { buckets, keyOf, inRange, range, unit } = salesBuckets(period);
+  const { buckets, keyOf, dateInRange, inRange, range, unit } = salesBuckets(period);
   const idx = new Map(buckets.map((b, i) => [b.key, i]));
-  const revenue = new Array(buckets.length).fill(0);
+  const moneyIn = new Array(buckets.length).fill(0);
+  const moneyOut = new Array(buckets.length).fill(0);
   const counts = new Array(buckets.length).fill(0);
   inRange.forEach(b => {
     const i = idx.get(keyOf(b));
     if (i === undefined) return;
     counts[i]++;
-    if (b.status === 'Completed') revenue[i] += bookingRevenue(b);
+    if (b.status === 'Completed') moneyIn[i] += bookingRevenue(b);
   });
-  const rows = [[unit, 'Bookings', 'Sales (Completed)', 'Net Profits (15%)']]
-    .concat(buckets.map((b, i) => [b.label, counts[i], revenue[i], Number((revenue[i] * 0.15).toFixed(2))]))
-    .concat([['Total', counts.reduce((s, n) => s + n, 0), revenue.reduce((s, n) => s + n, 0), Number((revenue.reduce((s, n) => s + n, 0) * 0.15).toFixed(2))]]);
+  collectMoneyOutEntries(dateInRange).forEach(entry => {
+    const i = idx.get(salesKeyForDateStr(entry.date, period));
+    if (i !== undefined) moneyOut[i] += entry.amount;
+  });
+  const totalIn = moneyIn.reduce((s, n) => s + n, 0);
+  const totalOut = moneyOut.reduce((s, n) => s + n, 0);
+  const rows = [[unit, 'Bookings', 'Money In (Sales)', 'Money Out (Costs)', 'Net Profit']]
+    .concat(buckets.map((b, i) => [b.label, counts[i], moneyIn[i], moneyOut[i], Number((moneyIn[i] - moneyOut[i]).toFixed(2))]))
+    .concat([['Total', counts.reduce((s, n) => s + n, 0), totalIn, totalOut, Number((totalIn - totalOut).toFixed(2))]]);
   const name = 'sales-' + period + '-' + String(range).replace(/[^\w]+/g, '-');
-  if (format === 'xlsx') NardsExport.xlsx(name, [{ name: 'Sales per ' + unit, rows }]);
+  if (format === 'xlsx') NardsExport.xlsx(name, [{ name: 'Sales & Cash Flow', rows }]);
   else NardsExport.csv(name, rows);
 }

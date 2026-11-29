@@ -43,7 +43,7 @@
     
     <div class="view active" id="view-dashboard">
       <div class="card" style="margin-bottom:20px">
-        <div class="card-title">Booking Sales Analytics</div>
+        <div class="card-title">Booking Sales &amp; Cash Flow Analytics</div>
         <div class="sales-filters">
           <div class="form-group"><label for="sales-period">View by</label>
             <select id="sales-period" onchange="renderSalesAnalytics()">
@@ -56,24 +56,45 @@
           <div class="form-group"><label for="sales-year">Year</label><select id="sales-year" onchange="renderSalesAnalytics()"></select></div>
           <span class="sales-range-label" id="sales-range"></span>
           <div class="sales-actions">
+            <button type="button" class="btn btn-primary btn-sm" onclick="openExpenseModal()">+ Record Money Out</button>
             <button type="button" class="btn btn-outline btn-sm" onclick="exportSalesData('csv')">Export CSV</button>
             <button type="button" class="btn btn-outline btn-sm" onclick="exportSalesData('xlsx')">Export Excel</button>
           </div>
         </div>
-        <div class="stats-grid" style="grid-template-columns:repeat(5,1fr)">
-          <div class="stat-card stat-accent"><div class="stat-label">Sales (Completed)</div><div class="stat-value" id="sales-total">₱0</div></div>
-          <div class="stat-card stat-accent"><div class="stat-label">Net Profits (15%)</div><div class="stat-value" id="sales-profit">₱0</div></div>
+        <div class="stats-grid sales-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
+          <div class="stat-card stat-accent stat-money-in"><div class="stat-label">Total Money In</div><div class="stat-value" id="sales-total">₱0</div></div>
+          <div class="stat-card stat-accent stat-money-out"><div class="stat-label">Total Money Out</div><div class="stat-value" id="sales-money-out">₱0</div></div>
+          <div class="stat-card stat-accent stat-net-profit"><div class="stat-label">Net Profit (In − Out)</div><div class="stat-value" id="sales-profit">₱0</div></div>
           <div class="stat-card stat-accent"><div class="stat-label">Total Bookings</div><div class="stat-value" id="sales-bookings">0</div></div>
           <div class="stat-card stat-accent"><div class="stat-label">Avg. Sale per Booking</div><div class="stat-value" id="sales-avg">₱0</div></div>
           <div class="stat-card stat-accent"><div class="stat-label" id="sales-best-label">Best Month</div><div class="stat-value" id="sales-best">-</div></div>
         </div>
         <div class="card" style="margin-bottom:16px">
-          <div class="card-title" id="sales-title-rev">Sales per Month</div>
-          <div class="sales-chart" id="sales-month-chart"></div>
+          <div class="card-title" id="sales-title-rev">Financial Flow per Month (Money In vs Money Out &amp; Net)</div>
+          <div class="sales-chart sales-chart-line" id="sales-month-chart"></div>
         </div>
         <div class="card" style="margin-bottom:16px">
-          <div class="card-title" id="sales-title-count">Bookings per Month</div>
-          <div class="sales-chart" id="sales-count-chart"></div>
+          <div class="card-title" id="sales-title-count">Bookings Trend per Month</div>
+          <div class="sales-chart sales-chart-line" id="sales-count-chart"></div>
+        </div>
+        <div class="dash-grid" style="margin-top:0;margin-bottom:16px">
+          <div class="card">
+            <div class="card-title">Where Money Came From (Money In Sources)</div>
+            <div id="sales-money-in-sources"></div>
+          </div>
+          <div class="card">
+            <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <span>Business Outflows (Money Out)</span>
+              <button type="button" class="btn btn-outline btn-sm" onclick="openExpenseModal()">+ Add Outflow</button>
+            </div>
+            <div id="sales-money-out-sources"></div>
+            <div class="table-wrap" style="margin-top:12px">
+              <table>
+                <thead><tr><th>Date</th><th>Category &amp; Details</th><th>Amount</th><th></th></tr></thead>
+                <tbody id="sales-expenses-tbody"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
         <div class="dash-grid" style="margin-top:0">
           <div class="card"><div class="card-title">Booking Status</div><div id="sales-by-status"></div></div>
@@ -409,10 +430,12 @@
             <button class="btn btn-outline btn-sm" onclick="calNextMonth()">&rsaquo;</button>
           </div>
           <div class="cal-grid" id="cal-grid"></div>
-          <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
-            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-confirmed" style="width:10px;height:10px"></span>Confirmed</span>
-            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-pending"   style="width:10px;height:10px"></span>Pending</span>
-            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-completed" style="width:10px;height:10px"></span>Completed</span>
+          <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-pending"     style="width:10px;height:10px"></span>Pending (Orange)</span>
+            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-confirmed"   style="width:10px;height:10px"></span>Confirmed (Blue)</span>
+            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-completed"   style="width:10px;height:10px"></span>Completed (Green)</span>
+            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-cancelled"   style="width:10px;height:10px"></span>Cancelled (Red)</span>
+            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-rescheduled" style="width:10px;height:10px"></span>Rescheduled (Purple)</span>
           </div>
         </div>
         
@@ -533,8 +556,8 @@
       <div class="form-group"><label>Package Price (₱)</label><input id="bk-pkgprice" type="number" readonly placeholder="Auto-filled from package"></div>
       <div class="form-group"><label>Additional Request</label><input id="bk-addreq" type="text" maxlength="500" placeholder="e.g. Extra dessert station"></div>
       <div class="form-group"><label>Additional Cost (₱)</label><input id="bk-addcost" type="number" min="0" placeholder="0"></div>
-      <div class="form-group"><label>Distance from Cainta (km)</label><input id="bk-distance" type="number" min="0" step="0.5" placeholder="0 (30 km base)"></div>
-      <div class="form-group"><label>Transport Fee (&#8369;) <small>(&#8369;500 up to 30km + &#8369;40/km)</small></label><input id="bk-transportfee" type="number" readonly value="500"></div>
+      <div class="form-group"><label>Distance from Cainta (km)</label><input id="bk-distance" type="number" min="0" step="0.5" placeholder="0 (20 km base)"></div>
+      <div class="form-group"><label>Transport Fee (&#8369;) <small>(&#8369;500 within 20km + &#8369;250/10km tier)</small></label><input id="bk-transportfee" type="number" readonly value="500"></div>
       <div class="form-group"><label>Total Amount (₱) *</label><input id="bk-amount" type="number" min="0" readonly placeholder="Auto-computed"></div>
       <div class="form-group"><label>Down Payment (₱) <small>(20%)</small></label><input id="bk-dp" type="number" min="0" readonly placeholder="Auto-computed"></div>
       <div class="form-group"><label>Status</label>
@@ -742,6 +765,35 @@
     <div class="modal-actions">
       <button class="btn btn-outline" onclick="closeModal('dish-ingredients-modal')">Cancel</button>
       <button class="btn btn-primary" onclick="saveDishIngredients()">Save Ingredients</button>
+    </div>
+  </div>
+</div>
+
+
+<div class="modal-overlay" id="expense-modal">
+  <div class="modal" style="width:450px">
+    <div class="modal-title">
+      <span>Record Catering Money Out / Expense</span>
+      <button class="modal-close" onclick="closeModal('expense-modal')">✕</button>
+    </div>
+    <div class="form-grid">
+      <div class="form-group full"><label>Category *</label>
+        <select id="exp-cat">
+          <option value="Market &amp; Perishables">Market &amp; Perishables</option>
+          <option value="Transport &amp; Fuel">Transport &amp; Fuel</option>
+          <option value="Crew &amp; Staff Pay">Crew &amp; Staff Pay</option>
+          <option value="Equipment &amp; Repairs">Equipment &amp; Repairs</option>
+          <option value="Utilities &amp; Rent">Utilities &amp; Rent</option>
+          <option value="Other Business Expense">Other Business Expense</option>
+        </select>
+      </div>
+      <div class="form-group full"><label>Description *</label><input id="exp-desc" type="text" maxlength="250" placeholder="e.g. Fuel for Cainta to Antipolo delivery / Wet market purchase"></div>
+      <div class="form-group"><label>Amount (&#8369;) *</label><input id="exp-amount" type="number" min="1" step="0.01" placeholder="0.00"></div>
+      <div class="form-group"><label>Expense Date *</label><input id="exp-date" type="date"></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-outline" onclick="closeModal('expense-modal')">Cancel</button>
+      <button class="btn btn-primary" onclick="saveExpense()">Save Expense</button>
     </div>
   </div>
 </div>
@@ -1070,12 +1122,16 @@ async function syncFromAPI() {
         if (Object.keys(pay).some(key => existing[key] !== pay[key])) {
           Object.assign(existing, pay); changed = true;
         }
-        const total = price + ((Number(row.additional_guests) || 0) * 350) + pay.addCost + pay.transportFee;
+        const addGuestsCost = (Number(row.additional_guests) || 0) * 350;
+        const total = price + addGuestsCost + pay.addCost + pay.transportFee;
+        if (Number(existing.basePkgAmount) !== price) { existing.basePkgAmount = price; changed = true; }
+        if (Number(existing.addGuestsCost) !== addGuestsCost) { existing.addGuestsCost = addGuestsCost; changed = true; }
         if (Number(existing.amount) !== total) { existing.amount = total; changed = true; }
         if (Number(existing.dp) !== Math.round(total * 0.2)) { existing.dp = Math.round(total * 0.2); changed = true; }
       } else {
         const pay = paymentFieldsFromRow(row);
-        const total = price + ((Number(row.additional_guests) || 0) * 350) + pay.addCost + pay.transportFee;
+        const addGuestsCost = (Number(row.additional_guests) || 0) * 350;
+        const total = price + addGuestsCost + pay.addCost + pay.transportFee;
         data.bookings.push({
           id:      apiId,
           client:  row.clientName  || '',
@@ -1087,6 +1143,8 @@ async function syncFromAPI() {
           guests:  Number(row.guests) || 0,
           package: pkgName,
           venue:   row.address    || '',
+          basePkgAmount: price,
+          addGuestsCost,
           amount:  total,
           dp:      Math.round(total * 0.2),
           status,
@@ -1313,7 +1371,7 @@ function navigate(view) {
   document.querySelectorAll('.nav-item').forEach(n => {
     if (n.getAttribute('onclick') && n.getAttribute('onclick').includes("'" + view + "'")) n.classList.add('active');
   });
-  if (view === 'dashboard') { loadEventNotifications(); syncFromAPI().then(() => renderSalesAnalytics()); }
+  if (view === 'dashboard') { loadEventNotifications(); if (typeof refreshSalesFinancialData === 'function') refreshSalesFinancialData(); syncFromAPI().then(() => renderSalesAnalytics()); }
   if (view === 'bookings')  syncFromAPI().then(() => renderBookings());
   if (view === 'inventory') syncInventoryFromAPI().then(() => renderInventory());
   if (view === 'menu')      renderMenuCards();
@@ -1389,7 +1447,11 @@ function paymentFieldsFromRow(row) {
     damageFee: Number(row.damage_fee_amount) || 0,
     damageFeePaid: Boolean(Number(row.damage_fee_paid)),
     damageConflictNotes: row.damage_conflict_notes || '',
-    paid: String(row.paymentStatus || '').toLowerCase() === 'paid'
+    paid: String(row.paymentStatus || '').toLowerCase() === 'paid',
+    requestType: row.requestType || '',
+    requestDecision: row.requestDecision || '',
+    requestNewDate: row.requestNewDate ? String(row.requestNewDate).slice(0, 10) : '',
+    requestNewTime: row.requestNewTime ? String(row.requestNewTime).slice(0, 5) : ''
   };
 }
 
@@ -1671,11 +1733,17 @@ async function saveBooking() {
   const nextStatus = booking.status.toLowerCase();
   const statusChanged = previousBooking ? previousStatus !== nextStatus : nextStatus !== 'pending';
   let completionPayload = null;
+  let deployedAssetsPayload = null;
   let cancellationReason = '';
   if (statusChanged && nextStatus === 'completed' && typeof window.promptCompletionConflicts === 'function') {
     const comp = await window.promptCompletionConflicts(booking);
     if (!comp || comp.cancelled) return;
     completionPayload = comp;
+    cancellationReason = '';
+  } else if (statusChanged && nextStatus === 'confirmed' && typeof window.promptConfirmDeploymentAssets === 'function') {
+    const dep = await window.promptConfirmDeploymentAssets(booking);
+    if (!dep || dep.cancelled) return;
+    deployedAssetsPayload = dep.deployedAssets || [];
     cancellationReason = '';
   } else {
     cancellationReason = await confirmAdminBookingStatus(booking, previousBooking, statusChanged);
@@ -1728,6 +1796,7 @@ async function saveBooking() {
           body: JSON.stringify({
             status: nextStatus,
             cancellationReason,
+            ...(Array.isArray(deployedAssetsPayload) ? { deployedAssets: deployedAssetsPayload } : {}),
             ...(completionPayload ? {
               damagedAssets: completionPayload.damagedAssets,
               damageFee: completionPayload.damageFee,
@@ -2444,7 +2513,7 @@ function showConfirmation(booking) {
       <div class="confirm-field"><label>Email</label><p>${auditEscape(booking.email || '—')}</p></div>
       <div class="confirm-field"><label>Event Type</label><p>${auditEscape(booking.event || '—')}</p></div>
       <div class="confirm-field"><label>Date & Time</label><p>${auditEscape(fmtDate(booking.date))} ${booking.time ? 'at ' + auditEscape(booking.time) : ''}</p></div>
-      <div class="confirm-field"><label>Venue</label><p>${auditEscape(booking.venue || 'TBD')}</p></div>
+      <div class="confirm-field"><label>Venue</label><p>${auditEscape(booking.venue || 'TBD')}${booking.venue ? ` <a href="https://www.google.com/maps/dir/?api=1&origin=Nards+Catering%2C+Cainta%2C+Rizal%2C+Philippines&destination=${encodeURIComponent(booking.venue)}&travelmode=driving" target="_blank" rel="noopener" style="color:var(--gold);font-size:12px;margin-left:6px;text-decoration:underline">Google Maps &#8599;</a>` : ''}</p></div>
       <div class="confirm-field"><label>No. of Guests</label><p>${auditEscape(booking.guests || '—')} pax</p></div>
       <div class="confirm-field"><label>Package</label><p>${auditEscape(booking.package || 'TBD')}</p></div>
       <div class="confirm-field"><label>Down Payment (20%)</label><p>${fmtMoney(dp)}</p></div>
@@ -2454,7 +2523,7 @@ function showConfirmation(booking) {
       ${booking.paymentProof ? `<div class="confirm-field"><label>Receipt</label><p><a class="btn btn-primary btn-sm" href="${auditEscape(booking.paymentProof)}" target="_blank" rel="noopener" style="text-decoration:none">View receipt</a></p></div>` : ''}
       ${booking.addReq ? `<div class="confirm-field" style="grid-column:1/-1"><label>Additional Request</label><p>${auditEscape(booking.addReq)}</p></div>` : ''}
       ${booking.addCost ? `<div class="confirm-field"><label>Additional Cost</label><p>${fmtMoney(booking.addCost)}</p></div>` : ''}
-      ${booking.transportFee > 0 ? `<div class="confirm-field"><label>Transport Fee</label><p>${fmtMoney(booking.transportFee)}${booking.distanceKm > 0 ? ` (${auditEscape(booking.distanceKm)} km from Cainta)` : ' (Cainta 30 km base)'}</p></div>` : ''}
+      ${booking.transportFee > 0 ? `<div class="confirm-field"><label>Transport Fee</label><p>${fmtMoney(booking.transportFee)}${booking.distanceKm > 0 ? ` (${auditEscape(booking.distanceKm)} km from Cainta)` : ' (Cainta 20 km base)'}</p></div>` : ''}
       ${booking.damageFee > 0 ? `<div class="confirm-field"><label>Damage / Conflict Fee</label><p>${fmtMoney(booking.damageFee)} (${booking.damageFeePaid ? 'Paid & Included in Sales' : 'Unpaid'})</p></div>` : ''}
       ${booking.damageConflictNotes ? `<div class="confirm-field" style="grid-column:1/-1"><label>Completion Conflict / Asset Return Notes</label><p>${auditEscape(booking.damageConflictNotes)}</p></div>` : ''}
       ${booking.notes ? `<div class="confirm-field" style="grid-column:1/-1"><label>Special Notes</label><p>${auditEscape(booking.notes)}</p></div>` : ''}
@@ -3202,6 +3271,15 @@ function calBookingsByDate() {
   return map;
 }
 
+function calStatusKey(b) {
+  const s = String(b?.status || 'pending').toLowerCase();
+  if (s === 'cancelled') return 'cancelled';
+  if (s === 'completed') return 'completed';
+  if (b?.requestType === 'reschedule' && String(b?.requestDecision || '').toLowerCase() === 'approved') return 'rescheduled';
+  if (s === 'confirmed') return 'confirmed';
+  return 'pending';
+}
+
 function renderCalendar() {
   const monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
   document.getElementById('cal-month-label').textContent = `${monthNames[calMonth]} ${calYear}`;
@@ -3224,21 +3302,28 @@ function renderCalendar() {
     const isToday    = dateStr === todayStr;
     const isSelected = dateStr === calSelectedDate;
 
-    const hasConfirmed = dayBkgs.some(b => b.status === 'Confirmed'  || b.status === 'confirmed');
-    const hasPending   = dayBkgs.some(b => b.status === 'Pending'    || b.status === 'pending');
-    const hasCompleted = dayBkgs.some(b => b.status === 'Completed'  || b.status === 'completed');
+    const keys = dayBkgs.map(calStatusKey);
+    const hasConfirmed   = keys.includes('confirmed');
+    const hasPending     = keys.includes('pending');
+    const hasCompleted   = keys.includes('completed');
+    const hasCancelled   = keys.includes('cancelled');
+    const hasRescheduled = keys.includes('rescheduled');
 
     let cls = 'cal-cell';
     if (isToday)    cls += ' cal-today';
     if (isSelected) cls += ' cal-selected';
-    else if (hasConfirmed)  cls += ' cal-confirmed';
-    else if (hasPending)    cls += ' cal-pending';
-    else if (hasCompleted)  cls += ' cal-completed';
+    else if (hasRescheduled) cls += ' cal-rescheduled';
+    else if (hasConfirmed)   cls += ' cal-confirmed';
+    else if (hasPending)     cls += ' cal-pending';
+    else if (hasCompleted)   cls += ' cal-completed';
+    else if (hasCancelled)   cls += ' cal-cancelled';
 
     let dots = '';
-    if (hasConfirmed) dots += `<span class="cal-dot dot-confirmed" title="Confirmed"></span>`;
-    if (hasPending)   dots += `<span class="cal-dot dot-pending"   title="Pending"></span>`;
-    if (hasCompleted) dots += `<span class="cal-dot dot-completed" title="Completed"></span>`;
+    if (hasPending)     dots += `<span class="cal-dot dot-pending"     title="Pending"></span>`;
+    if (hasConfirmed)   dots += `<span class="cal-dot dot-confirmed"   title="Confirmed"></span>`;
+    if (hasCompleted)   dots += `<span class="cal-dot dot-completed"   title="Completed"></span>`;
+    if (hasCancelled)   dots += `<span class="cal-dot dot-cancelled"   title="Cancelled"></span>`;
+    if (hasRescheduled) dots += `<span class="cal-dot dot-rescheduled" title="Rescheduled"></span>`;
 
     html += `<div class="${cls}" onclick="calSelectDay('${dateStr}')">
       <span class="cal-num">${d}</span>
@@ -3278,25 +3363,33 @@ function calSelectDay(dateStr) {
     return;
   }
 
-  const statusColor = { Confirmed:'var(--gold)', Pending:'var(--warning)', Completed:'var(--success)', Cancelled:'var(--danger)', confirmed:'var(--gold)', pending:'var(--warning)', completed:'var(--success)', cancelled:'var(--danger)' };
+  const statusStyle = {
+    pending:     { label: 'Pending',     color: '#b45309', bg: '#fff3dc', border: '#f59e0b' },
+    confirmed:   { label: 'Confirmed',   color: '#1d4ed8', bg: '#e8f0fe', border: '#2563eb' },
+    completed:   { label: 'Completed',   color: '#15803d', bg: '#dcfce7', border: '#16a34a' },
+    cancelled:   { label: 'Cancelled',   color: '#b91c1c', bg: '#fee2e2', border: '#dc2626' },
+    rescheduled: { label: 'Rescheduled', color: '#6d28d9', bg: '#f3e8ff', border: '#7c3aed' }
+  };
   document.getElementById('cal-detail-list').innerHTML = bkgs.map(b => {
     const realIdx  = data.bookings.indexOf(b);
     const isDone   = b.status === 'Completed' || b.status === 'completed';
     const isCancelled = b.status === 'Cancelled' || b.status === 'cancelled';
-    return `<div class="cal-booking-item">
+    const sKey = calStatusKey(b);
+    const st = statusStyle[sKey] || statusStyle.pending;
+    return `<div class="cal-booking-item" style="border-left:4px solid ${st.border}">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
         <div>
-          <div style="font-weight:600;font-size:14px;color:var(--dark)">${b.client}</div>
-          <div style="font-size:12px;color:var(--text-muted);margin-top:2px">${b.event} &bull; ${b.package || 'No package'}</div>
-          <div style="font-size:12px;color:var(--text-muted)">${b.guests ? b.guests + ' guests' : ''} ${b.time ? '&bull; ' + b.time : ''}</div>
-          <div style="font-size:12px;color:var(--text-muted)">${b.venue || ''}</div>
+          <div style="font-weight:600;font-size:14px;color:var(--dark)">${auditEscape(b.client)}</div>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:2px">${auditEscape(b.event)} &bull; ${auditEscape(b.package || 'No package')}</div>
+          <div style="font-size:12px;color:var(--text-muted)">${b.guests ? b.guests + ' guests' : ''} ${b.time ? '&bull; ' + auditEscape(b.time) : ''}</div>
+          <div style="font-size:12px;color:var(--text-muted)">${auditEscape(b.venue || '')}</div>
         </div>
-        <span style="font-size:11px;font-weight:600;color:${statusColor[b.status]||'var(--text-muted)'};white-space:nowrap">${b.status}</span>
+        <span style="font-size:11px;font-weight:700;color:${st.color};background:${st.bg};border:1px solid ${st.border};padding:2px 8px;border-radius:999px;white-space:nowrap">${st.label}</span>
       </div>
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
         ${realIdx >= 0 ? `<button class="btn btn-outline btn-sm" style="flex:1;font-size:11px" onclick="openBookingModal(${realIdx})">View / Edit</button>` : ''}
         ${!isDone && !isCancelled && realIdx >= 0 ? `<button class="btn btn-success btn-sm" style="flex:1;font-size:11px" onclick="calMarkDone(${realIdx})">&#10003; Mark Done</button>` : ''}
-        ${isDone ? `<div style="font-size:12px;color:var(--success);font-weight:600;padding:4px 0">&#10003; Completed</div>` : ''}
+        ${isDone ? `<div style="font-size:12px;color:#15803d;font-weight:600;padding:4px 0">&#10003; Completed</div>` : ''}
       </div>
     </div>`;
   }).join('');

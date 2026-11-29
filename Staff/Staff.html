@@ -365,10 +365,12 @@
             <button class="btn btn-outline btn-sm" onclick="calNextMonth()">&rsaquo;</button>
           </div>
           <div class="cal-grid" id="cal-grid"></div>
-          <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
-            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-confirmed" style="width:10px;height:10px"></span>Confirmed</span>
-            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-pending"   style="width:10px;height:10px"></span>Pending</span>
-            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-completed" style="width:10px;height:10px"></span>Completed</span>
+          <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-pending"     style="width:10px;height:10px"></span>Pending (Orange)</span>
+            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-confirmed"   style="width:10px;height:10px"></span>Confirmed (Blue)</span>
+            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-completed"   style="width:10px;height:10px"></span>Completed (Green)</span>
+            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-cancelled"   style="width:10px;height:10px"></span>Cancelled (Red)</span>
+            <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text)"><span class="cal-dot dot-rescheduled" style="width:10px;height:10px"></span>Rescheduled (Purple)</span>
             <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:#155e34;font-weight:600">&#9733; Assigned to You</span>
           </div>
         </div>
@@ -2433,7 +2435,7 @@ function showConfirmation(booking) {
       <div class="confirm-field"><label>Email</label><p>${auditEscape(booking.email || '—')}</p></div>
       <div class="confirm-field"><label>Event Type</label><p>${auditEscape(booking.event)}</p></div>
       <div class="confirm-field"><label>Date & Time</label><p>${auditEscape(fmtDate(booking.date))} ${booking.time ? 'at ' + auditEscape(booking.time) : ''}</p></div>
-      <div class="confirm-field"><label>Venue</label><p>${auditEscape(booking.venue || 'TBD')}</p></div>
+      <div class="confirm-field"><label>Venue</label><p>${auditEscape(booking.venue || 'TBD')}${booking.venue ? ` <a href="https://www.google.com/maps/dir/?api=1&origin=Nards+Catering%2C+Cainta%2C+Rizal%2C+Philippines&destination=${encodeURIComponent(booking.venue)}&travelmode=driving" target="_blank" rel="noopener" style="color:var(--gold);font-size:12px;margin-left:6px;text-decoration:underline">Google Maps &#8599;</a>` : ''}</p></div>
       <div class="confirm-field"><label>No. of Guests</label><p>${auditEscape(booking.guests)} pax</p></div>
       <div class="confirm-field"><label>Package</label><p>${auditEscape(booking.package || 'TBD')}</p></div>
       <div class="confirm-field"><label>Down Payment (20%)</label><p>${fmtMoney(dp)}</p></div>
@@ -2441,7 +2443,7 @@ function showConfirmation(booking) {
       ${booking.gcashRef ? `<div class="confirm-field"><label>GCash Reference</label><p>${auditEscape(booking.gcashRef)}</p></div>` : ''}
       ${booking.addReq ? `<div class="confirm-field" style="grid-column:1/-1"><label>Additional Request</label><p>${auditEscape(booking.addReq)}</p></div>` : ''}
       ${booking.addCost ? `<div class="confirm-field"><label>Additional Cost</label><p>${fmtMoney(booking.addCost)}</p></div>` : ''}
-      ${booking.transportFee > 0 ? `<div class="confirm-field"><label>Transport Fee</label><p>${fmtMoney(booking.transportFee)}${booking.distanceKm > 0 ? ` (${auditEscape(booking.distanceKm)} km from Cainta)` : ' (Cainta 30 km base)'}</p></div>` : ''}
+      ${booking.transportFee > 0 ? `<div class="confirm-field"><label>Transport Fee</label><p>${fmtMoney(booking.transportFee)}${booking.distanceKm > 0 ? ` (${auditEscape(booking.distanceKm)} km from Cainta)` : ' (Cainta 20 km base)'}</p></div>` : ''}
       ${booking.damageFee > 0 ? `<div class="confirm-field"><label>Damage / Conflict Fee</label><p>${fmtMoney(booking.damageFee)} (${booking.damageFeePaid ? 'Paid' : 'Unpaid'})</p></div>` : ''}
       ${booking.damageConflictNotes ? `<div class="confirm-field" style="grid-column:1/-1"><label>Conflict / Asset Return Notes</label><p>${auditEscape(booking.damageConflictNotes)}</p></div>` : ''}
       ${booking.requestType ? `<div class="confirm-field" style="grid-column:1/-1"><label>${booking.requestType === 'cancel' ? 'Customer Cancellation Request' : 'Customer Reschedule Request'} ${booking.requestHandled ? '(' + (booking.requestDecision || 'handled') + ')' : '(pending)'}</label><p>${booking.requestNewDate ? 'Preferred new date &amp; time: ' + auditEscape(fmtDate(booking.requestNewDate)) + (booking.requestNewTime ? ' at ' + auditEscape(fmtTime(booking.requestNewTime)) : '') + '<br>' : ''}${auditEscape(booking.requestReason)}</p>${booking.requestResponse ? '<p><em>Reply: ' + auditEscape(booking.requestResponse) + '</em></p>' : ''}</div>` : ''}
@@ -3363,6 +3365,15 @@ function renderMyAssignedSchedule() {
   </table></div>`;
 }
 
+function calStatusKey(b) {
+  const s = String(b?.status || 'pending').toLowerCase();
+  if (s === 'cancelled') return 'cancelled';
+  if (s === 'completed') return 'completed';
+  if (b?.requestType === 'reschedule' && String(b?.requestDecision || '').toLowerCase() === 'approved') return 'rescheduled';
+  if (s === 'confirmed') return 'confirmed';
+  return 'pending';
+}
+
 function renderCalendar() {
   const monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
   document.getElementById('cal-month-label').textContent = `${monthNames[calMonth]} ${calYear}`;
@@ -3385,22 +3396,29 @@ function renderCalendar() {
     const isToday    = dateStr === todayStr;
     const isSelected = dateStr === calSelectedDate;
 
-    const hasConfirmed = dayBkgs.some(b => b.status === 'Confirmed'  || b.status === 'confirmed');
-    const hasPending   = dayBkgs.some(b => b.status === 'Pending'    || b.status === 'pending');
-    const hasCompleted = dayBkgs.some(b => b.status === 'Completed'  || b.status === 'completed');
+    const keys = dayBkgs.map(calStatusKey);
+    const hasConfirmed   = keys.includes('confirmed');
+    const hasPending     = keys.includes('pending');
+    const hasCompleted   = keys.includes('completed');
+    const hasCancelled   = keys.includes('cancelled');
+    const hasRescheduled = keys.includes('rescheduled');
     const myDayItems   = dayBkgs.map(b => ({ b, mine: findMyAssignment(b) })).filter(x => x.mine);
 
     let cls = 'cal-cell';
     if (isToday)    cls += ' cal-today';
     if (isSelected) cls += ' cal-selected';
-    else if (hasConfirmed)  cls += ' cal-confirmed';
-    else if (hasPending)    cls += ' cal-pending';
-    else if (hasCompleted)  cls += ' cal-completed';
+    else if (hasRescheduled) cls += ' cal-rescheduled';
+    else if (hasConfirmed)   cls += ' cal-confirmed';
+    else if (hasPending)     cls += ' cal-pending';
+    else if (hasCompleted)   cls += ' cal-completed';
+    else if (hasCancelled)   cls += ' cal-cancelled';
 
     let dots = '';
-    if (hasConfirmed) dots += `<span class="cal-dot dot-confirmed" title="Confirmed"></span>`;
-    if (hasPending)   dots += `<span class="cal-dot dot-pending"   title="Pending"></span>`;
-    if (hasCompleted) dots += `<span class="cal-dot dot-completed" title="Completed"></span>`;
+    if (hasPending)     dots += `<span class="cal-dot dot-pending"     title="Pending"></span>`;
+    if (hasConfirmed)   dots += `<span class="cal-dot dot-confirmed"   title="Confirmed"></span>`;
+    if (hasCompleted)   dots += `<span class="cal-dot dot-completed"   title="Completed"></span>`;
+    if (hasCancelled)   dots += `<span class="cal-dot dot-cancelled"   title="Cancelled"></span>`;
+    if (hasRescheduled) dots += `<span class="cal-dot dot-rescheduled" title="Rescheduled"></span>`;
     const assignedTag = myDayItems.length
       ? `<div style="margin-top:3px;font-size:10px;font-weight:700;color:#155e34;background:#e6f4ea;border-radius:4px;padding:1px 4px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">&#9733; ${myDayItems[0].b.time ? fmtTime(myDayItems[0].b.time) : 'Assigned'}</div>`
       : '';
@@ -3445,7 +3463,13 @@ function calSelectDay(dateStr) {
     return;
   }
 
-  const statusColor = { Confirmed:'var(--gold)', Pending:'var(--warning)', Completed:'var(--success)', Cancelled:'var(--danger)', confirmed:'var(--gold)', pending:'var(--warning)', completed:'var(--success)', cancelled:'var(--danger)' };
+  const statusStyle = {
+    pending:     { label: 'Pending',     color: '#b45309', bg: '#fff3dc', border: '#f59e0b' },
+    confirmed:   { label: 'Confirmed',   color: '#1d4ed8', bg: '#e8f0fe', border: '#2563eb' },
+    completed:   { label: 'Completed',   color: '#15803d', bg: '#dcfce7', border: '#16a34a' },
+    cancelled:   { label: 'Cancelled',   color: '#b91c1c', bg: '#fee2e2', border: '#dc2626' },
+    rescheduled: { label: 'Rescheduled', color: '#6d28d9', bg: '#f3e8ff', border: '#7c3aed' }
+  };
   document.getElementById('cal-detail-list').innerHTML = bkgs.map(b => {
     const realIdx  = data.bookings.indexOf(b);
     const isDone   = b.status === 'Completed' || b.status === 'completed';
@@ -3456,7 +3480,9 @@ function calSelectDay(dateStr) {
     const mineBadge = mine
       ? `<div style="margin-top:4px"><span class="badge badge-success">&#9733; Assigned to You (${auditEscape(mine.job_role || 'Crew')}) &middot; ${fmtDate(dateStr)} at ${b.time ? fmtTime(b.time) : 'Time TBD'}</span></div>`
       : '';
-    return `<div class="cal-booking-item">
+    const sKey = calStatusKey(b);
+    const st = statusStyle[sKey] || statusStyle.pending;
+    return `<div class="cal-booking-item" style="border-left:4px solid ${st.border}">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
         <div>
           <div style="font-weight:600;font-size:14px;color:var(--dark)">${auditEscape(b.client)}</div>
@@ -3465,11 +3491,11 @@ function calSelectDay(dateStr) {
           <div style="font-size:12px;color:var(--text-muted)">${auditEscape(b.venue || '')}</div>
           ${mineBadge}${teamList}
         </div>
-        <span style="font-size:11px;font-weight:600;color:${statusColor[b.status]||'var(--text-muted)'};white-space:nowrap">${b.status}</span>
+        <span style="font-size:11px;font-weight:700;color:${st.color};background:${st.bg};border:1px solid ${st.border};padding:2px 8px;border-radius:999px;white-space:nowrap">${st.label}</span>
       </div>
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
         ${realIdx >= 0 ? `<button class="btn btn-primary btn-sm" style="flex:1;font-size:11px" onclick="showConfirmation(data.bookings[${realIdx}])">View Complete Details</button>` : ''}
-        ${isDone ? `<div style="font-size:12px;color:var(--success);font-weight:600;padding:4px 0">&#10003; Completed</div>` : ''}
+        ${isDone ? `<div style="font-size:12px;color:#15803d;font-weight:600;padding:4px 0">&#10003; Completed</div>` : ''}
       </div>
     </div>`;
   }).join('');

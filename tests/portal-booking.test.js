@@ -333,29 +333,36 @@ test('booking creation persists submitted fields and limits extra charges to int
   assert.equal(tooLongUpdate.statusCode, 400);
 });
 
-test('transport fee charges P500 up to 30 km from Cainta plus P40 per exceeding km and feeds sales total', async () => {
-  const { validatePhilippineAddress, calculateTransportFeeFromAddress } = require(path.join(root, 'Backend/Model/address.js'));
+test('transport fee charges P500 within 20 km from Cainta plus P250 per 10 km tier and links Google Maps', async () => {
+  const { validatePhilippineAddress, calculateTransportFeeFromAddress, buildGoogleMapsLinks } = require(path.join(root, 'Backend/Model/address.js'));
   const cainta = validatePhilippineAddress('123 Bonifacio Ave, Brgy. Sto. Domingo, Cainta, Rizal');
   assert.equal(cainta.valid, true);
   assert.equal(cainta.distanceKm, 0);
   assert.equal(cainta.transportFee, 500);
+  assert.ok(cainta.googleMapsUrl.includes('google.com/maps/dir/'));
+  assert.ok(cainta.googleMapsUrl.includes('Cainta'));
 
-  const exactLimit = calculateTransportFeeFromAddress('123 Rizal St., Brgy. San Jose, Tanay, Rizal');
-  assert.equal(exactLimit.distanceKm, 30);
+  const exactLimit = calculateTransportFeeFromAddress('42 Dona Soledad Ave, Brgy. Don Bosco, Paranaque');
+  assert.equal(exactLimit.distanceKm, 20);
   assert.equal(exactLimit.excessKm, 0);
   assert.equal(exactLimit.transportFee, 500);
 
   const exceeding = calculateTransportFeeFromAddress('45 Aguinaldo Highway, Brgy. Maharlika, Tagaytay, Cavite');
   assert.equal(exceeding.distanceKm, 65);
-  assert.equal(exceeding.excessKm, 35);
-  assert.equal(exceeding.transportFee, 500 + (35 * 40));
+  assert.equal(exceeding.excessKm, 45);
+  assert.equal(exceeding.excessBlocks, 5);
+  assert.equal(exceeding.transportFee, 500 + (5 * 250));
 
   const manual = calculateTransportFeeFromAddress('123 Bonifacio Ave, Brgy. Sto. Domingo, Cainta, Rizal', 45, { enforceFloor: true });
   assert.equal(manual.distanceKm, 45);
-  assert.equal(manual.excessKm, 15);
-  assert.equal(manual.transportFee, 1100);
+  assert.equal(manual.excessKm, 25);
+  assert.equal(manual.excessBlocks, 3);
+  assert.equal(manual.transportFee, 1250);
 
-  // Verify customer booking total + sales sync includes transport_fee.
+  const gLinks = buildGoogleMapsLinks('123 Rizal St., Antipolo, Rizal');
+  assert.ok(gLinks.googleMapsPinUrl.includes('google.com/maps/search/'));
+
+  // Verify customer booking total + sales sync includes transport_fee & itemized breakdown fields.
   const html = read('Admin/Admin.html');
   const existing = { id: 'DB-9', client: 'Maria Santos', guests: 100, date: '2030-05-01', venue: 'Tagaytay' };
   const context = {
@@ -367,7 +374,7 @@ test('transport fee charges P500 up to 30 km from Cainta plus P40 per exceeding 
         id: 9, clientName: 'Maria Santos', phone: '09171234567', email: 'maria@example.com',
         eventType: 'Wedding', eventDate: '2030-05-01', eventTime: '10:00:00',
         guests: 100, package: 'Package A', address: '45 Aguinaldo Hwy, Tagaytay', status: 'completed',
-        distance_km: 65, transport_fee: 1900, additional_cost: 0, additional_guests: 0, paymentStatus: 'paid'
+        distance_km: 65, transport_fee: 1750, additional_cost: 0, additional_guests: 0, paymentStatus: 'paid'
       }]
     }),
     saveData() {}
@@ -375,8 +382,9 @@ test('transport fee charges P500 up to 30 km from Cainta plus P40 per exceeding 
   vm.runInNewContext(extract(html, 'function paymentFieldsFromRow(row)') + '\n' + extract(html, 'async function syncFromAPI()'), context);
   await context.syncFromAPI();
   assert.equal(existing.distanceKm, 65);
-  assert.equal(existing.transportFee, 1900);
-  assert.equal(existing.amount, 26900);
+  assert.equal(existing.transportFee, 1750);
+  assert.equal(existing.basePkgAmount, 25000);
+  assert.equal(existing.amount, 26750);
 });
 
 test('per-dish additional menu prices scale by package pax and update dishes controller', async () => {
@@ -414,4 +422,267 @@ test('per-dish additional menu prices scale by package pax and update dishes con
   await dishesCtrlModule.exports.updateDish({ params: { id: 5 }, body: { name: 'Pork Menudo', category: 'Pork', price: 3100 }, user: { role: 'manager', username: 'Mgr' } }, mgrRes);
   assert.equal(mgrRes.statusCode, 202);
   assert.equal(mgrRes.body.pendingApproval, true);
+});
+
+test('reminder email excludes OTP and includes booking reminder & details', async () => {
+  const sent = [];
+  const mailerModule = { exports: {} };
+  vm.runInNewContext(read('Backend/Model/mailer.js'), {
+    module: mailerModule,
+    exports: mailerModule.exports,
+    process: { env: { GMAIL_USER: 'test@gmail.com', GMAIL_APP_PASSWORD: 'app-password' } },
+    require(name) {
+      if (name === 'nodemailer') {
+        return {
+          createTransport() {
+            return { async sendMail(msg) { sent.push(msg); } };
+          }
+        };
+      }
+      throw new Error(`Unexpected dependency ${name}`);
+    }
+  });
+  await mailerModule.exports.sendBookingFollowUpEmail('client@gmail.com', {
+    bookingId: 77,
+    clientName: 'Ana Reyes',
+    eventType: 'Wedding',
+    packageName: 'Package A',
+    menuSummary: 'Main: Cordon Blue | Desserts: Fruit Salad, Graham',
+    guests: 50,
+    eventDate: '2030-06-15',
+    eventTime: '10:00',
+    address: '123 Bonifacio Ave, Cainta, Rizal',
+    transportFee: 500,
+    distanceKm: 0,
+    paymentOption: 'down',
+    amountDue: 5100,
+    awaitingPayment: true
+  });
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0].text, /OTP/i);
+  assert.doesNotMatch(sent[0].html, /OTP/i);
+  assert.match(sent[0].text, /Booking Reminder/i);
+  assert.match(sent[0].text, /Fruit Salad, Graham/);
+  assert.match(sent[0].html, /DB-77/);
+});
+
+test('calendar status color keys map Pending, Confirmed, Completed, Cancelled, and Rescheduled', () => {
+  for (const portal of portals) {
+    const html = read(portal);
+    const context = {};
+    vm.runInNewContext(extract(html, 'function calStatusKey(b)'), context);
+    assert.equal(context.calStatusKey({ status: 'Pending' }), 'pending');
+    assert.equal(context.calStatusKey({ status: 'Confirmed' }), 'confirmed');
+    assert.equal(context.calStatusKey({ status: 'Completed' }), 'completed');
+    assert.equal(context.calStatusKey({ status: 'Cancelled' }), 'cancelled');
+    assert.equal(context.calStatusKey({ status: 'Confirmed', requestType: 'reschedule', requestDecision: 'approved' }), 'rescheduled');
+  }
+});
+
+test('asset deployment on confirm and damage return check on complete adjust inventory accurately', async () => {
+  let tableStock = 50;
+  let tableDmg = 0;
+  let deployedQty = 0;
+  const controllerMod = { exports: {} };
+  const conn = {
+    async beginTransaction() {},
+    async commit() {},
+    async rollback() {},
+    release() {},
+    async query(sql, values) {
+      if (sql.includes('SELECT id, package, status, eventDate')) return [[{ id: 10, package: 'Package A', status: 'pending', eventDate: '2030-07-01', eventTime: '10:00:00', guests: 50 }]];
+      if (sql.includes('SELECT COUNT(*) AS cnt')) return [[{ cnt: 0 }]];
+      if (sql.includes('SELECT id FROM Bookings WHERE DATE')) return [[]];
+      if (sql.includes('SELECT id FROM Packages')) return [[{ id: 5 }]];
+      if (sql.includes('FROM (SELECT DISTINCT dish_id')) return [[]];
+      if (sql.includes('FROM PackageAssets pa')) return [[]];
+      if (sql.includes('DELETE FROM booking_deployed_assets')) return [{ affectedRows: 0 }];
+      if (sql.includes('SELECT id, name, unit, quantity FROM CateringAssets')) return [[{ id: 6, name: 'Table', unit: 'pcs', quantity: tableStock }]];
+      if (sql.includes('UPDATE CateringAssets SET quantity = ? WHERE id')) { tableStock = values[0]; return [{ affectedRows: 1 }]; }
+      if (sql.includes('UPDATE CateringAssets SET quantity = ?, damaged_qty = ?')) { tableStock = values[0]; tableDmg = values[1]; return [{ affectedRows: 1 }]; }
+      if (sql.includes('INSERT INTO booking_deployed_assets')) { deployedQty = values[4]; return [{ insertId: 1 }]; }
+      if (sql.includes('INSERT INTO inventory_movements')) return [{ insertId: 1 }];
+      if (sql.includes('FROM booking_deployed_assets')) return [[{ asset_id: 6, name: 'Table', current_stock: tableStock, damaged_qty: tableDmg, required_qty: deployedQty, from_deployed: 1 }]];
+      if (sql.includes('UPDATE booking_deployed_assets')) return [{ affectedRows: 1 }];
+      if (sql.includes('UPDATE Bookings SET status')) return [{ affectedRows: 1 }];
+      throw new Error('Unexpected SQL: ' + sql);
+    }
+  };
+  vm.runInNewContext(read('Backend/Controller/bookingsController.js'), {
+    module: controllerMod,
+    exports: controllerMod.exports,
+    process: { env: {} }, Date, console,
+    require(name) {
+      if (name === '../Model/db') return { getConnection: async () => conn };
+      if (name === '../Model/audit') return { writeAudit: async () => {} };
+      if (name === '../Model/validators') return { isRealName: () => true, isValidEmail: () => true, isWithinBusinessHours: () => true };
+      if (name === '../Model/notifications') return { notify: async () => {} };
+      if (name === '../Model/address') return { validatePhilippineAddress: () => ({ valid: true }) };
+      if (name === 'stripe') return () => ({});
+      throw new Error(`Unexpected dependency ${name}`);
+    }
+  });
+  const resConfirm = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; } };
+  await controllerMod.exports.updateBookingStatus({
+    params: { id: 10 },
+    body: { status: 'confirmed', deployedAssets: [{ asset_id: 6, qty_deployed: 50 }] },
+    user: { username: 'Admin' }
+  }, resConfirm);
+  assert.equal(resConfirm.statusCode, 200);
+  assert.equal(deployedQty, 50);
+  assert.equal(tableStock, 0);
+
+  // Switch mock booking current status to confirmed before completing with 5 damaged tables.
+  const origQuery = conn.query;
+  conn.query = async (sql, values) => {
+    if (sql.includes('SELECT id, package, status, eventDate')) return [[{ id: 10, package: 'Package A', status: 'confirmed', eventDate: '2030-07-01', eventTime: '10:00:00', guests: 50 }]];
+    return origQuery(sql, values);
+  };
+  const resComplete = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; } };
+  await controllerMod.exports.updateBookingStatus({
+    params: { id: 10 },
+    body: { status: 'completed', damagedAssets: [{ asset_id: 6, damaged_qty: 5 }], damageFee: 2500, damageFeePaid: true, conflictNotes: '5 tables damaged' },
+    user: { username: 'Admin' }
+  }, resComplete);
+  assert.equal(resComplete.statusCode, 200);
+  assert.equal(tableStock, 45);
+  assert.equal(tableDmg, 5);
+  assert.equal(resComplete.body.damageFeeAmount, 2500);
+});
+
+test('settings controller records, lists, and deletes catering expenses (Money Out)', async () => {
+  const inserted = [];
+  let deletedId = null;
+  const ctrlMod = { exports: {} };
+  vm.runInNewContext(read('Backend/Controller/settingsController.js'), {
+    module: ctrlMod,
+    exports: ctrlMod.exports,
+    require(name) {
+      if (name === '../Model/db') {
+        return {
+          query: async (sql, params) => {
+            if (sql.includes('INSERT INTO catering_expenses')) {
+              inserted.push(params);
+              return [{ insertId: 12 }];
+            }
+            if (sql.includes('FROM catering_expenses') && sql.startsWith('SELECT')) {
+              return [[{ id: 12, category: params ? '' : 'Transport & Fuel', description: 'Gas Cainta', amount: 1500, expense_date: '2030-05-10' }]];
+            }
+            if (sql.includes('DELETE FROM catering_expenses')) {
+              deletedId = params[0];
+              return [{ affectedRows: 1 }];
+            }
+            return [[]];
+          },
+          ensureStaffUsersTableSchema: async () => {}
+        };
+      }
+      if (name === '../Model/audit') return { recordAudit: async () => {} };
+      if (name === '../Model/stockCheck') return { checkAllPackagesStock: async () => ({}), checkPackageStock: async () => ({}) };
+      if (name === '../Model/uploads') return { saveUpload: async () => ({}), removeUpload: async () => {} };
+      return require(name);
+    },
+    console
+  });
+
+  const resCreate = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; } };
+  await ctrlMod.exports.createExpense({
+    body: { category: 'Transport & Fuel', description: 'Van fuel Cainta-Tagaytay', amount: 1500, expenseDate: '2030-05-10' },
+    user: { username: 'Admin' }
+  }, resCreate);
+  assert.equal(resCreate.statusCode, 201);
+  assert.equal(inserted.length, 1);
+
+  const resList = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; } };
+  await ctrlMod.exports.listExpenses({}, resList);
+  assert.equal(resList.body.length, 1);
+
+  const resDel = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; } };
+  await ctrlMod.exports.deleteExpense({ params: { id: 12 }, user: { username: 'Admin' } }, resDel);
+  assert.equal(deletedId, 12);
+});
+
+test('sales analytics renders SVG multi-line chart and breaks down Money In sources and Money Out', () => {
+  const els = {};
+  const makeEl = (id, initVal = '') => {
+    const el = {
+      id,
+      value: initVal,
+      textContent: '',
+      innerHTML: '',
+      style: {},
+      children: [],
+      parentElement: {
+        querySelector: () => null,
+        appendChild: (c) => { el.children.push(c); }
+      },
+      querySelectorAll: () => []
+    };
+    els[id] = el;
+    return el;
+  };
+  ['sales-period', 'sales-week', 'sales-year', 'sales-range', 'sales-total', 'sales-money-out',
+   'sales-profit', 'sales-bookings', 'sales-avg', 'sales-best-label', 'sales-best',
+   'sales-title-rev', 'sales-title-count', 'sales-month-chart', 'sales-count-chart',
+   'sales-money-in-sources', 'sales-money-out-sources', 'sales-expenses-tbody',
+   'sales-by-status', 'sales-by-type'].forEach(id => makeEl(id));
+  els['sales-period'].value = 'monthly';
+  els['sales-year'].value = '2030';
+
+  let exportedCsv = null;
+  const ctx = {
+    window: {
+      _salesExpensesCache: [
+        { id: 1, category: 'Transport & Fuel', description: 'Van Diesel', amount: 1200, expense_date: '2030-05-03' }
+      ],
+      _salesMovementsCache: [
+        { id: 2, item_type: 'inventory', item_id: 10, item_name: 'Pork Belly', change_qty: 10, reason: 'Restock', created_at: '2030-05-02T09:00:00Z' }
+      ]
+    },
+    globalThis: {},
+    document: {
+      getElementById: (id) => els[id] || makeEl(id),
+      createElement: () => ({ id: '', style: {}, textContent: '' })
+    },
+    fmtMoney: (n) => '₱' + Number(n || 0).toLocaleString('en-PH'),
+    auditEscape: (s) => String(s || ''),
+    NardsExport: {
+      csv: (_name, rows) => { exportedCsv = rows; },
+      xlsx: () => {}
+    },
+    data: {
+      inventory: [{ id: 10, name: 'Pork Belly', costPerUnit: 380 }],
+      bookings: [
+        {
+          id: 'DB-10', client: 'Juan', event: 'Wedding', date: '2030-05-15', status: 'Completed',
+          basePkgAmount: 25000, transportFee: 1250, addCost: 2000, addGuestsCost: 3500,
+          amount: 31750, damageFee: 1000, damageFeePaid: true
+        }
+      ]
+    }
+  };
+  ctx.globalThis = ctx;
+
+  vm.runInNewContext(read('Admin/sales-analytics.js'), ctx);
+  ctx.renderSalesAnalytics();
+
+  // Money In = 25000 + 1250 + 2000 + 3500 + 1000 = 32750; Money Out = 1200 + (10 * 380 = 3800) = 5000; Net = 27750
+  assert.equal(els['sales-total'].textContent, '₱32,750');
+  assert.equal(els['sales-money-out'].textContent, '₱5,000');
+  assert.equal(els['sales-profit'].textContent, '₱27,750');
+  assert.ok(els['sales-month-chart'].innerHTML.includes('<svg'));
+  assert.ok(els['sales-month-chart'].innerHTML.includes('<path'));
+  assert.ok(els['sales-count-chart'].innerHTML.includes('<svg'));
+  assert.ok(els['sales-money-in-sources'].innerHTML.includes('Transport Fees'));
+  assert.ok(els['sales-money-in-sources'].innerHTML.includes('Additional Menus'));
+  assert.ok(els['sales-money-out-sources'].innerHTML.includes('Inventory Restock'));
+  assert.ok(els['sales-expenses-tbody'].innerHTML.includes('Van Diesel'));
+
+  ctx.exportSalesData('csv');
+  assert.ok(exportedCsv && exportedCsv.length >= 2);
+  assert.deepEqual(Array.from(exportedCsv[0]), ['Month', 'Bookings', 'Money In (Sales)', 'Money Out (Costs)', 'Net Profit']);
+  const totalRow = exportedCsv[exportedCsv.length - 1];
+  assert.equal(totalRow[2], 32750);
+  assert.equal(totalRow[3], 5000);
+  assert.equal(totalRow[4], 27750);
 });

@@ -208,8 +208,33 @@
   /* --------------------------------------------------------------- Pricing */
   function computeTransportFee(kmRaw) {
     var km = Math.max(0, Number(kmRaw) || 0);
-    var excessKm = Math.max(0, Math.ceil(km - 30));
-    return 500 + (excessKm * 40);
+    var excessKm = Math.max(0, km - 20);
+    var excessBlocks = excessKm > 0 ? Math.ceil(excessKm / 10) : 0;
+    return 500 + (excessBlocks * 250);
+  }
+
+  function updateVenueMapLink(addr, out) {
+    var venueEl = $('bk-venue');
+    if (!venueEl || !venueEl.parentNode || typeof document.createElement !== 'function') return;
+    var badge = $('bk-venue-gmaps');
+    if (!badge) {
+      badge = document.createElement('div');
+      badge.id = 'bk-venue-gmaps';
+      badge.style.marginTop = '4px';
+      badge.style.fontSize = '12px';
+      venueEl.parentNode.appendChild(badge);
+    }
+    var trimmed = String(addr || '').trim();
+    if (!trimmed || (out && out.valid === false)) {
+      badge.style.display = 'none';
+      badge.innerHTML = '';
+      return;
+    }
+    var gUrl = (out && out.googleMapsUrl) ||
+      ('https://www.google.com/maps/dir/?api=1&origin=' + encodeURIComponent('Nards Catering, Cainta, Rizal, Philippines') + '&destination=' + encodeURIComponent(trimmed) + '&travelmode=driving');
+    var distNote = out && typeof out.distanceKm === 'number' ? ' (' + out.distanceKm + ' km from Cainta)' : '';
+    badge.style.display = 'block';
+    badge.innerHTML = '<a href="' + String(gUrl).replace(/"/g, '&quot;') + '" target="_blank" rel="noopener noreferrer" style="color:#92400e;font-weight:600;text-decoration:underline">&#128205; Open Route in Google Maps' + distNote + ' &#8599;</a>';
   }
 
   function recalc() {
@@ -356,6 +381,7 @@
             $('bk-distance').value = out.distanceKm;
             recalc();
           }
+          updateVenueMapLink(addr, out);
         }).catch(function () {});
       });
     }
@@ -375,10 +401,12 @@
         if ($('bk-addreq')) $('bk-addreq').value = b.addReq || '';
         if ($('bk-addcost')) $('bk-addcost').value = b.addCost || '';
         if ($('bk-distance')) $('bk-distance').value = b.distanceKm || 0;
+        updateVenueMapLink(b.venue || '', b.distanceKm ? { valid: true, distanceKm: b.distanceKm } : null);
         recalc();
       } else {
         if ($('bk-addguests')) $('bk-addguests').value = '';
         if ($('bk-distance')) $('bk-distance').value = '';
+        updateVenueMapLink('', null);
         recalc();
       }
       return result;
