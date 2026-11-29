@@ -998,9 +998,14 @@ async function loadPackages() {
             ${Object.entries(mainCategories).map(([cat, names]) => `
               <div>
                 <div class="pkg-dish-cat">${escHtml(cat)}</div>
-                <div class="pkg-dish-item">${names.map(escHtml).join(', ')}</div>
+                <div class="pkg-dish-item">${names.map(name => {
+                  const dishObj = customerDishes.find(x => x.name === name);
+                  return dishObj && dishObj.is_available === false
+                    ? `<span style="color:#991b1b;text-decoration:line-through">${escHtml(name)}</span> <small style="color:#991b1b">(Unavailable)</small>`
+                    : escHtml(name);
+                }).join(', ')}</div>
               </div>`).join('')}
-            ${dessertsList.length ? `<div><div class="pkg-dish-cat">Desserts (${dessertLimit > 0 ? `Choose ${dessertLimit}` : 'All Included'})</div><div class="pkg-dish-item">${dessertsList.map(d => escHtml(d.name)).join(', ')}</div></div>` : ''}
+            ${dessertsList.length ? `<div><div class="pkg-dish-cat">Desserts (${dessertLimit > 0 ? `Choose ${dessertLimit}` : 'All Included'})</div><div class="pkg-dish-item">${dessertsList.map(d => d.is_available === false ? `<span style="color:#991b1b;text-decoration:line-through">${escHtml(d.name)}</span> <small style="color:#991b1b">(Unavailable)</small>` : escHtml(d.name)).join(', ')}</div></div>` : ''}
           </div>
         </details>` : '';
 
@@ -1102,19 +1107,28 @@ function renderCustomerMenuPicker() {
     return;
   }
 
+  const renderOptionLabel = (d, groupName) => {
+    const avail = d.is_available !== false;
+    return `<label class="menu-picker-item${avail ? '' : ' is-stock-unavailable is-disabled'}"><span class="menu-picker-item-row"><span class="menu-picker-item-left"><input type="checkbox" data-group="${groupName}" data-available="${avail ? '1' : '0'}" value="${escHtml(d.name)}"${avail ? '' : ' disabled'}><span>${escHtml(d.name)}</span></span><span class="menu-dish-price-tag${avail ? '' : ' is-unavail'}" data-group="${groupName}" data-dish="${escHtml(d.name)}">${avail ? '' : 'Unavailable'}</span></span>${avail ? '' : '<div class="menu-dish-unavail-note">The dish is unavailable (insufficient ingredient stock)</div>'}</label>`;
+  };
+  const unavailMains = mainDishes.filter(d => d.is_available === false);
+  const unavailDesserts = desserts.filter(d => d.is_available === false);
+  const availDessertsOnly = desserts.filter(d => d.is_available !== false);
+
   const staticDessertHtml = dessertLimit === 0 && desserts.length
-    ? `<div class="menu-picker-desserts">&#127856; <strong>Included Desserts (All ${desserts.length} Included Automatically):</strong> ${desserts.map(d => escHtml(d.name)).join(', ')}</div>`
+    ? `<div class="menu-picker-desserts">&#127856; <strong>Included Desserts (All Available Included Automatically):</strong> ${availDessertsOnly.length ? availDessertsOnly.map(d => escHtml(d.name)).join(', ') : 'None currently available'}${unavailDesserts.length ? `<div class="menu-unavail-bottom-msg" style="margin-top:8px">The dish is unavailable: <strong>${unavailDesserts.map(d => escHtml(d.name)).join(', ')}</strong> (insufficient ingredients).</div>` : ''}</div>`
     : '';
 
   const mainSectionHtml = limit === 0
-    ? `<div style="margin-bottom:10px;font-size:12.5px;color:#5a4a33">${Object.entries(groups).map(([c, list]) => `<strong>${escHtml(c)}:</strong> ${list.map(x => escHtml(x.name)).join(', ')}`).join('<br>')}</div>`
+    ? `<div style="margin-bottom:10px;font-size:12.5px;color:#5a4a33">${Object.entries(groups).map(([c, list]) => `<strong>${escHtml(c)}:</strong> ${list.map(x => x.is_available === false ? `<span style="color:#991b1b;text-decoration:line-through">${escHtml(x.name)}</span> <small style="color:#991b1b">(The dish is unavailable)</small>` : escHtml(x.name)).join(', ')}`).join('<br>')}${unavailMains.length ? `<div class="menu-unavail-bottom-msg">The dish is unavailable: <strong>${unavailMains.map(d => escHtml(d.name)).join(', ')}</strong> cannot be selected due to insufficient inventory stock.</div>` : ''}</div>`
     : `<div class="menu-picker-groups">
         ${Object.entries(groups).map(([cat, list]) => `
           <div class="menu-picker-cat">
             <h5>${escHtml(cat)}</h5>
-            ${list.map(d => `<label class="menu-picker-item"><span class="menu-picker-item-left"><input type="checkbox" data-group="main" value="${escHtml(d.name)}"><span>${escHtml(d.name)}</span></span><span class="menu-dish-price-tag" data-group="main" data-dish="${escHtml(d.name)}"></span></label>`).join('')}
+            ${list.map(d => renderOptionLabel(d, 'main')).join('')}
           </div>`).join('')}
       </div>
+      ${unavailMains.length ? `<div id="menu-unavailable-msg" class="menu-unavail-bottom-msg">The dish is unavailable: <strong>${unavailMains.map(d => escHtml(d.name)).join(', ')}</strong> cannot be selected because one or more ingredients are insufficient in inventory.</div>` : ''}
       <div id="menu-add-more-bar" class="menu-add-more-bar" style="display:none"></div>`;
 
   const dessertPickerHtml = dessertLimit > 0 && desserts.length
@@ -1129,9 +1143,10 @@ function renderCustomerMenuPicker() {
         <div class="menu-picker-cat">
           <h5>Desserts</h5>
           <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px">
-            ${desserts.map(d => `<label class="menu-picker-item"><span class="menu-picker-item-left"><input type="checkbox" data-group="dessert" value="${escHtml(d.name)}"><span>${escHtml(d.name)}</span></span><span class="menu-dish-price-tag" data-group="dessert" data-dish="${escHtml(d.name)}"></span></label>`).join('')}
+            ${desserts.map(d => renderOptionLabel(d, 'dessert')).join('')}
           </div>
         </div>
+        ${unavailDesserts.length ? `<div id="dessert-unavailable-msg" class="menu-unavail-bottom-msg">The dish is unavailable: <strong>${unavailDesserts.map(d => escHtml(d.name)).join(', ')}</strong> cannot be selected because one or more ingredients are insufficient in inventory.</div>` : ''}
         <div id="dessert-add-more-bar" class="menu-add-more-bar" style="display:none"></div>
       </div>`
     : '';
@@ -1208,14 +1223,20 @@ function updateMenuPickerCounter() {
   const extraMainCost = extraList.reduce((sum, name) => sum + getScaledDishPrice(name, basePax), 0);
   const lockedMains = limit > 0 && ordered.length >= limit && !extraMenusUnlocked;
   box.querySelectorAll('input[type="checkbox"][data-group="main"]').forEach(cb => {
-    const disable = lockedMains && !cb.checked;
+    const stockUnavailable = cb.dataset.available === '0';
+    if (stockUnavailable) cb.checked = false;
+    const disable = stockUnavailable || (lockedMains && !cb.checked);
     cb.disabled = disable;
     const lbl = cb.closest('.menu-picker-item');
     if (lbl) {
       lbl.classList.toggle('is-disabled', disable);
+      lbl.classList.toggle('is-stock-unavailable', stockUnavailable);
       const tag = lbl.querySelector('.menu-dish-price-tag');
       if (tag) {
-        if (!extraMenusUnlocked) {
+        if (stockUnavailable) {
+          tag.className = 'menu-dish-price-tag is-unavail';
+          tag.textContent = 'Unavailable';
+        } else if (!extraMenusUnlocked) {
           tag.className = 'menu-dish-price-tag';
           tag.textContent = '';
         } else if (includedSet.has(cb.value)) {
@@ -1269,14 +1290,20 @@ function updateMenuPickerCounter() {
     const extraDesCost = extraDesserts.reduce((sum, name) => sum + getScaledDishPrice(name, basePax), 0);
     const lockedDesserts = orderedDesserts.length >= dessertLimit && !extraDessertsUnlocked;
     box.querySelectorAll('input[type="checkbox"][data-group="dessert"]').forEach(cb => {
-      const disable = lockedDesserts && !cb.checked;
+      const stockUnavailable = cb.dataset.available === '0';
+      if (stockUnavailable) cb.checked = false;
+      const disable = stockUnavailable || (lockedDesserts && !cb.checked);
       cb.disabled = disable;
       const lbl = cb.closest('.menu-picker-item');
       if (lbl) {
         lbl.classList.toggle('is-disabled', disable);
+        lbl.classList.toggle('is-stock-unavailable', stockUnavailable);
         const tag = lbl.querySelector('.menu-dish-price-tag');
         if (tag) {
-          if (!extraDessertsUnlocked) {
+          if (stockUnavailable) {
+            tag.className = 'menu-dish-price-tag is-unavail';
+            tag.textContent = 'Unavailable';
+          } else if (!extraDessertsUnlocked) {
             tag.className = 'menu-dish-price-tag';
             tag.textContent = '';
           } else if (incDesSet.has(cb.value)) {
@@ -1462,7 +1489,7 @@ function getSelectedPackageDetails() {
   const chosenMainDishes = getSelectedMainDishes();
   const chosenDesserts = dessertLimit > 0
     ? getSelectedDessertDishes()
-    : customerDishes.filter(d => String(d.category || '').toLowerCase() === 'dessert').map(d => d.name);
+    : customerDishes.filter(d => String(d.category || '').toLowerCase() === 'dessert' && d.is_available !== false).map(d => d.name);
   const extraMainNames = menuLimit > 0 ? chosenMainDishes.slice(menuLimit) : [];
   const extraDessertNames = dessertLimit > 0 ? chosenDesserts.slice(dessertLimit) : [];
   const extraMenuItems = [...extraMainNames, ...extraDessertNames].map(name => ({ name, price: getScaledDishPrice(name, basePax || 50) }));

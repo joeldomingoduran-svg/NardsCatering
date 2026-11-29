@@ -2280,7 +2280,6 @@ function renderBookings() {
           <td><div class="bk-actions">
             <button class="btn btn-outline btn-sm" onclick="showConfirmation(data.bookings[${realIdx}])">View</button>
             ${b.status === 'Pending' ? `<button class="btn btn-success btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'confirmed')">Accept</button><button class="btn btn-danger btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'cancelled')">Decline</button>` : ''}
-            ${b.status === 'Confirmed' ? `<button class="btn btn-success btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'completed')">Complete</button><button class="btn btn-danger btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'cancelled')">Decline</button>` : ''}
           </div></td>
         </tr>`;
       }).join('')
@@ -2578,9 +2577,6 @@ function showConfirmation(booking) {
     if (stLower === 'pending') {
       addAct('Accept & Confirm Booking', 'btn btn-success', () => adminHandleBookingDecision(booking.id, 'confirmed'));
       addAct('Decline Booking', 'btn btn-danger', () => adminHandleBookingDecision(booking.id, 'cancelled'));
-    } else if (stLower === 'confirmed') {
-      addAct('Mark Completed', 'btn btn-success', () => adminHandleBookingDecision(booking.id, 'completed'));
-      addAct('Decline / Cancel', 'btn btn-danger', () => adminHandleBookingDecision(booking.id, 'cancelled'));
     }
   }
   openModal('confirm-modal');
@@ -2589,12 +2585,11 @@ function showConfirmation(booking) {
 async function adminHandleBookingDecision(bookingId, nextStatus) {
   const booking = data.bookings.find(b => b.id === bookingId);
   if (!booking) return;
-  const labels = { confirmed: 'Confirmed', completed: 'Completed', cancelled: 'Cancelled' };
+  const labels = { confirmed: 'Confirmed', cancelled: 'Cancelled' };
   const label = labels[nextStatus];
   if (!label) return;
 
   let deployedAssetsPayload = null;
-  let completionPayload = null;
   let cancellationReason = '';
 
   if (nextStatus === 'confirmed') {
@@ -2602,28 +2597,28 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
       const dep = await window.promptConfirmDeploymentAssets(booking);
       if (!dep || dep.cancelled) return;
       deployedAssetsPayload = dep.deployedAssets || [];
-    }
-  } else if (nextStatus === 'completed') {
-    if (typeof window.promptCompletionConflicts === 'function') {
-      const comp = await window.promptCompletionConflicts(booking);
-      if (!comp || comp.cancelled) return;
-      completionPayload = comp;
+    } else {
+      const ok = await confirmAction('Accept & Confirm this booking?', {
+        text: `${booking.client}'s ${booking.event} booking will be accepted and confirmed.`,
+        confirmButtonText: 'Accept & Confirm'
+      });
+      if (!ok) return;
     }
   } else if (nextStatus === 'cancelled') {
     const res = await Swal.fire({
-      title: 'Decline / Cancel this booking?',
+      title: 'Decline this booking?',
       text: `${booking.client}'s ${booking.event} booking will be declined and moved to Cancelled.`,
       icon: 'warning',
       input: 'textarea',
-      inputLabel: 'Reason (required)',
-      inputPlaceholder: 'Enter the reason for declining or cancelling this booking',
+      inputLabel: 'Why is this booking declined? (required)',
+      inputPlaceholder: 'Enter the reason why this booking is declined',
       inputAttributes: { maxlength: '500' },
       inputValidator: v => {
-        if (!String(v || '').trim()) return 'Please enter a reason.';
+        if (!String(v || '').trim()) return 'Please enter a reason why this booking is declined.';
         if (String(v).trim().length > 500) return 'Reason must be 500 characters or fewer.';
       },
       showCancelButton: true,
-      confirmButtonText: 'Confirm Decline',
+      confirmButtonText: 'Decline Booking',
       cancelButtonText: 'Go Back',
       confirmButtonColor: '#b42318',
       reverseButtons: true
@@ -2641,23 +2636,12 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
         body: JSON.stringify({
           status: nextStatus,
           cancellationReason,
-          ...(Array.isArray(deployedAssetsPayload) ? { deployedAssets: deployedAssetsPayload } : {}),
-          ...(completionPayload ? {
-            damagedAssets: completionPayload.damagedAssets,
-            damageFee: completionPayload.damageFee,
-            damageFeePaid: completionPayload.damageFeePaid,
-            conflictNotes: completionPayload.conflictNotes
-          } : {})
+          ...(Array.isArray(deployedAssetsPayload) ? { deployedAssets: deployedAssetsPayload } : {})
         })
       });
       const out = await res.json().catch(() => ({}));
       if (!res.ok) { notify(out.error || `Failed to update booking.`, '❌'); return; }
       if (Array.isArray(out.deployedAssets) && out.deployedAssets.length) booking.deployedAssets = out.deployedAssets;
-      if (completionPayload) {
-        booking.damageFee = Number(out.damageFeeAmount ?? completionPayload.damageFee) || 0;
-        booking.damageFeePaid = Boolean(out.damageFeePaid ?? completionPayload.damageFeePaid);
-        booking.damageConflictNotes = out.conflictNotes || completionPayload.conflictNotes || '';
-      }
       if (window.notifyStockShortages) window.notifyStockShortages(out);
     } catch (e) {
       notify('Could not reach the server.', '❌');
@@ -3580,7 +3564,6 @@ function calSelectDay(dateStr) {
       </div>
       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
         ${realIdx >= 0 ? `<button class="btn btn-outline btn-sm" style="flex:1;font-size:11px" onclick="showConfirmation(data.bookings[${realIdx}])">View</button>` : ''}
-        ${!isDone && !isCancelled && realIdx >= 0 ? `<button class="btn btn-success btn-sm" style="flex:1;font-size:11px" onclick="calMarkDone(${realIdx})">&#10003; Mark Done</button>` : ''}
         ${isDone ? `<div style="font-size:12px;color:#15803d;font-weight:600;padding:4px 0">&#10003; Completed</div>` : ''}
       </div>
     </div>`;

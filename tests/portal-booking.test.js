@@ -969,3 +969,64 @@ test('asset retail prices persist and damaged asset completion fee auto-calculat
   assert.match(custHtml, /async function confirmVenueAddress\(\)/);
   assert.match(custHtml, /!window\._custVenueConfirmed/);
 });
+
+test('unavailable dish/dessert ingredients disable specific menu options while keeping package selectable, and admin uses confirm/decline only', async () => {
+  // 1. dishesController marks Beef and Broccoli + Fruit Salad unavailable when an ingredient is missing
+  const dishesPool = {
+    query: async (sql) => {
+      if (sql.includes('FROM Dishes')) {
+        return [[
+          { id: 1, name: 'Pork Adobo', category: 'Pork', price: 2500, is_archived: 0 },
+          { id: 2, name: 'Beef and Broccoli', category: 'Beef', price: 3200, is_archived: 0 },
+          { id: 3, name: 'Chopsuey', category: 'Vegetable', price: 2100, is_archived: 0 },
+          { id: 4, name: 'Leche Flan', category: 'Dessert', price: 1800, is_archived: 0 },
+          { id: 5, name: 'Fruit Salad', category: 'Dessert', price: 1900, is_archived: 0 },
+          { id: 6, name: 'Graham', category: 'Dessert', price: 1800, is_archived: 0 }
+        ]];
+      }
+      if (sql.includes('FROM DishIngredients di')) {
+        return [[
+          { dish_id: 1, qty_required: 2, inventory_id: 10, name: 'Pork Belly', unit: 'kg', available_qty: 20, is_archived: 0 },
+          { dish_id: 2, qty_required: 3, inventory_id: 11, name: 'Broccoli', unit: 'kg', available_qty: 0, is_archived: 0 },
+          { dish_id: 3, qty_required: 2, inventory_id: 12, name: 'Mixed Veggies', unit: 'kg', available_qty: 10, is_archived: 0 },
+          { dish_id: 5, qty_required: 2, inventory_id: 13, name: 'All Purpose Cream', unit: 'pcs', available_qty: 0, is_archived: 0 }
+        ]];
+      }
+      return [[]];
+    }
+  };
+  const dishesMod = { exports: {} };
+  vm.runInNewContext(read('Backend/Controller/dishesController.js'), {
+    module: dishesMod,
+    exports: dishesMod.exports,
+    require: (id) => {
+      if (id.includes('/db')) return dishesPool;
+      if (id.includes('/notifications')) return { notify: async () => {} };
+      if (id.includes('/stockMovements')) return { createApprovalRequest: async () => 1 };
+      return require(id);
+    },
+    console
+  });
+  const dRes = { statusCode: 200, payload: null, status(c) { this.statusCode = c; return this; }, json(b) { this.payload = b; return this; } };
+  await dishesMod.exports.getAllDishes({}, dRes);
+  const byName = new Map(dRes.payload.map((d) => [d.name, d]));
+  assert.equal(byName.get('Pork Adobo').is_available, true);
+  assert.equal(byName.get('Beef and Broccoli').is_available, false);
+  assert.equal(byName.get('Beef and Broccoli').unavailable_ingredients[0].name, 'Broccoli');
+  assert.equal(byName.get('Fruit Salad').is_available, false);
+  assert.equal(byName.get('Graham').is_available, true);
+
+  // 2. Customer HTML renders disabled option + bottom message for both mains and desserts
+  const custHtml = read('Customer/index.html');
+  assert.match(custHtml, /menu-unavailable-msg/);
+  assert.match(custHtml, /dessert-unavailable-msg/);
+  assert.match(custHtml, /The dish is unavailable/);
+  assert.match(custHtml, /data-available="\$\{avail \? '1' : '0'\}"/);
+
+  // 3. Admin HTML has only View + Accept (Confirm) + Decline on bookings (no Complete, Edit, Delete, or New Booking)
+  const adminHtml = read('Admin/Admin.html');
+  assert.equal(adminHtml.includes("adminHandleBookingDecision('${auditEscape(b.id)}', 'completed')"), false);
+  assert.equal(adminHtml.includes("addAct('Mark Completed'"), false);
+  assert.match(adminHtml, /Why is this booking declined\?/);
+  assert.match(adminHtml, /Accept & Confirm Booking/);
+});
