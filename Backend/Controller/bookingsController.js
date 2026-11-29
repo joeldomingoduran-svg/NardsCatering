@@ -387,22 +387,7 @@ exports.createBooking = async (req, res) => {
       if (!pkgRows.length) return res.status(400).json({ error: 'Selected package not found.' });
 
       try {
-        const missingPkgItems = [];
-        const [pkgIngRows] = await pool.query(
-          `SELECT i.name, i.quantity AS available_qty, COALESCE(i.is_archived, 0) AS is_archived, CAST(SUM(di.qty_required) AS SIGNED) AS required_qty
-           FROM (SELECT DISTINCT dish_id FROM PackageDishes WHERE package_id = ?) pd
-           JOIN DishIngredients di ON di.dish_id = pd.dish_id
-           JOIN Inventory i ON i.id = di.inventory_id
-           GROUP BY i.id, i.name, i.quantity, i.is_archived`,
-          [pkgRows[0].id]
-        );
-        for (const r of pkgIngRows || []) {
-          const avail = Number(r.available_qty) || 0;
-          const reqQty = Number(r.required_qty) || 0;
-          if (Number(r.is_archived) === 1 || avail <= 0 || avail < reqQty) {
-            missingPkgItems.push(`${r.name} (available: ${avail}, needs ${reqQty})`);
-          }
-        }
+        const missingPkgAssets = [];
         const [pkgAssetRows] = await pool.query(
           `SELECT ca.name, ca.quantity AS available_qty, COALESCE(ca.is_archived, 0) AS is_archived, pa.qty_required
            FROM PackageAssets pa
@@ -413,13 +398,13 @@ exports.createBooking = async (req, res) => {
         for (const a of pkgAssetRows || []) {
           const avail = Number(a.available_qty) || 0;
           const reqQty = Number(a.qty_required) || 0;
-          if (Number(a.asset_archived) === 1 || avail <= 0 || avail < reqQty) {
-            missingPkgItems.push(`${a.name} (available: ${avail}, needs ${reqQty})`);
+          if (Number(a.is_archived) === 1 || avail <= 0 || avail < reqQty) {
+            missingPkgAssets.push(`${a.name} (available: ${avail}, needs ${reqQty})`);
           }
         }
-        if (missingPkgItems.length) {
+        if (missingPkgAssets.length) {
           return res.status(400).json({
-            error: `${pkgRows[0].name} is currently not available because some included inventory items are out of stock or insufficient: ${missingPkgItems.join(', ')}. Please choose an available package.`
+            error: `${pkgRows[0].name} is currently not available because required catering assets are insufficient: ${missingPkgAssets.join(', ')}. Please choose an available package.`
           });
         }
       } catch (pkgCheckErr) {}
@@ -441,13 +426,15 @@ exports.createBooking = async (req, res) => {
       let extraMenuSummary = '';
       let emailMenuSummary = '';
       try {
-        const [dishRows] = await pool.query("SELECT name, category, COALESCE(price, 2000) AS price FROM Dishes WHERE COALESCE(is_archived, 0) = 0 ORDER BY category ASC, name ASC");
+        const [dishRows] = await pool.query("SELECT id, name, category, COALESCE(price, 2000) AS price FROM Dishes WHERE COALESCE(is_archived, 0) = 0 ORDER BY category ASC, name ASC");
+        const dishIdByName = new Map();
         const dishPriceByName = new Map();
         const validMainNames = new Set();
         const validDessertNames = new Set();
         const allDessertNames = [];
         for (const d of dishRows) {
           const p = Number(d.price) >= 0 ? Number(d.price) : 2000;
+          dishIdByName.set(d.name, Number(d.id));
           dishPriceByName.set(d.name, p);
           if (String(d.category || '').toLowerCase() === 'dessert') {
             validDessertNames.add(d.name);
@@ -456,11 +443,32 @@ exports.createBooking = async (req, res) => {
             validMainNames.add(d.name);
           }
         }
+        const missingByDishId = new Map();
+        try {
+          const [ingRows] = await pool.query(
+            `SELECT di.dish_id, di.qty_required, i.name, i.unit, i.quantity AS available_qty, COALESCE(i.is_archived, 0) AS is_archived
+             FROM DishIngredients di
+             JOIN Inventory i ON i.id = di.inventory_id`
+          );
+          for (const r of ingRows || []) {
+            const avail = Number(r.available_qty) || 0;
+            const reqQty = Number(r.qty_required) || 0;
+            if (Number(r.is_archived) === 1 || avail <= 0 || avail < reqQty) {
+              const did = Number(r.dish_id);
+              if (!missingByDishId.has(did)) missingByDishId.set(did, []);
+              missingByDishId.get(did).push(`${r.name} (available: ${avail}, needs ${reqQty})`);
+            }
+          }
+        } catch (ingErr) {}
         const chosenMains = [];
         const seenMains = new Set();
         for (const rawName of parsedMenus) {
           const cleanName = String(rawName || '').trim();
           if (validMainNames.has(cleanName) && !seenMains.has(cleanName)) {
+            const missing = missingByDishId.get(dishIdByName.get(cleanName)) || [];
+            if (missing.length) {
+              return res.status(400).json({ error: `${cleanName} is unavailable due to insufficient ingredients (${missing.join(', ')}). Please select another dish.` });
+            }
             seenMains.add(cleanName);
             chosenMains.push(cleanName);
           }
@@ -469,7 +477,7 @@ exports.createBooking = async (req, res) => {
           return res.status(400).json({ error: `Please select at least ${mainLimit} preferred main course(s) for ${pkgRows[0].name}.` });
         }
 
-        let finalDesserts = allDessertNames;
+        let finalDesserts = allDessertNames.filter((name) => (missingByDishId.get(dishIdByName.get(name)) || []).length === 0);
         let extraDesserts = [];
         if (dessertLimit > 0 && validDessertNames.size > 0) {
           const chosenDesserts = [];
@@ -477,6 +485,10 @@ exports.createBooking = async (req, res) => {
           for (const rawName of parsedDesserts) {
             const cleanName = String(rawName || '').trim();
             if (validDessertNames.has(cleanName) && !seenDesserts.has(cleanName)) {
+              const missing = missingByDishId.get(dishIdByName.get(cleanName)) || [];
+              if (missing.length) {
+                return res.status(400).json({ error: `${cleanName} is unavailable due to insufficient ingredients (${missing.join(', ')}). Please select another dessert.` });
+              }
               seenDesserts.add(cleanName);
               chosenDesserts.push(cleanName);
             }

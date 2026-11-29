@@ -2,10 +2,52 @@ const pool = require('../Model/db');
 const { notify } = require('../Model/notifications');
 const { createApprovalRequest } = require('../Model/stockMovements');
 
+async function buildDishAvailabilityMap() {
+  const missingByDishId = new Map();
+  try {
+    const [ingRows] = await pool.query(
+      `SELECT di.dish_id, di.qty_required, i.id AS inventory_id, i.name, i.unit,
+              i.quantity AS available_qty, COALESCE(i.is_archived, 0) AS is_archived
+       FROM DishIngredients di
+       JOIN Inventory i ON i.id = di.inventory_id`
+    );
+    for (const r of ingRows || []) {
+      const avail = Number(r.available_qty) || 0;
+      const reqQty = Number(r.qty_required) || 0;
+      const archived = Number(r.is_archived) === 1;
+      if (archived || avail <= 0 || avail < reqQty) {
+        const did = Number(r.dish_id);
+        if (!missingByDishId.has(did)) missingByDishId.set(did, []);
+        missingByDishId.get(did).push({
+          inventory_id: r.inventory_id,
+          name: r.name,
+          available: avail,
+          required: reqQty,
+          unit: r.unit || ''
+        });
+      }
+    }
+  } catch (e) {
+    // Gracefully fallback if DishIngredients/Inventory is absent in minimal mocks.
+  }
+  return missingByDishId;
+}
+
+exports.buildDishAvailabilityMap = buildDishAvailabilityMap;
+
 exports.getAllDishes = async (req, res) => {
   try {
     const [rows] = await pool.query('SELECT * FROM Dishes ORDER BY category ASC, name ASC');
-    res.json(rows);
+    const missingByDishId = await buildDishAvailabilityMap();
+    const enriched = rows.map((d) => {
+      const missing = missingByDishId.get(Number(d.id)) || [];
+      return {
+        ...d,
+        is_available: missing.length === 0,
+        unavailable_ingredients: missing
+      };
+    });
+    res.json(enriched);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

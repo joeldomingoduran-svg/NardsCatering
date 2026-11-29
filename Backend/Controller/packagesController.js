@@ -3,9 +3,24 @@ const { notify } = require('../Model/notifications');
 const { createApprovalRequest } = require('../Model/stockMovements');
 
 
+const { buildDishAvailabilityMap } = require('./dishesController');
+
 exports.getAllPackages = async (req, res) => {
   try {
     const [packages] = await pool.query('SELECT * FROM Packages ORDER BY id ASC');
+    let availMainCount = 0;
+    let availDessertCount = 0;
+    try {
+      const [allDishes] = await pool.query('SELECT id, category FROM Dishes WHERE COALESCE(is_archived, 0) = 0');
+      const missingByDish = await buildDishAvailabilityMap();
+      for (const d of allDishes || []) {
+        if ((missingByDish.get(Number(d.id)) || []).length === 0) {
+          if (String(d.category || '').toLowerCase() === 'dessert') availDessertCount += 1;
+          else availMainCount += 1;
+        }
+      }
+    } catch (e) {}
+
     for (const pkg of packages) {
       const [assets] = await pool.query(
         `SELECT pa.qty_required, ca.id AS asset_id, ca.name, ca.unit, ca.quantity AS available_qty, COALESCE(ca.is_archived, 0) AS asset_archived
@@ -30,31 +45,6 @@ exports.getAllPackages = async (req, res) => {
       pkg.freebies = freebies;
 
       const unavailableItems = [];
-      try {
-        const [ingRows] = await pool.query(
-          `SELECT i.id AS inventory_id, i.name, i.unit, i.quantity AS available_qty, COALESCE(i.is_archived, 0) AS is_archived,
-                  CAST(SUM(di.qty_required) AS SIGNED) AS required_qty
-           FROM (SELECT DISTINCT dish_id FROM PackageDishes WHERE package_id = ?) pd
-           JOIN DishIngredients di ON di.dish_id = pd.dish_id
-           JOIN Inventory i ON i.id = di.inventory_id
-           GROUP BY i.id, i.name, i.unit, i.quantity, i.is_archived`,
-          [pkg.id]
-        );
-        for (const ing of ingRows) {
-          const avail = Number(ing.available_qty) || 0;
-          const reqQty = Number(ing.required_qty) || 0;
-          if (Number(ing.is_archived) === 1 || avail <= 0 || avail < reqQty) {
-            unavailableItems.push({
-              type: 'ingredient',
-              name: ing.name,
-              available: avail,
-              required: reqQty,
-              unit: ing.unit || ''
-            });
-          }
-        }
-      } catch (e) {}
-
       for (const a of assets) {
         const avail = Number(a.available_qty) || 0;
         const reqQty = Number(a.qty_required) || 0;
@@ -67,6 +57,27 @@ exports.getAllPackages = async (req, res) => {
             unit: a.unit || ''
           });
         }
+      }
+
+      const mainLimit = Math.max(0, Number(pkg.main_course_limit) || 0);
+      const dessertLimit = Math.max(0, Number(pkg.dessert_limit) || 0);
+      if (mainLimit > 0 && availMainCount > 0 && availMainCount < mainLimit) {
+        unavailableItems.push({
+          type: 'dish',
+          name: 'Available Main Courses',
+          available: availMainCount,
+          required: mainLimit,
+          unit: 'dishes'
+        });
+      }
+      if (dessertLimit > 0 && availDessertCount > 0 && availDessertCount < dessertLimit) {
+        unavailableItems.push({
+          type: 'dish',
+          name: 'Available Desserts',
+          available: availDessertCount,
+          required: dessertLimit,
+          unit: 'desserts'
+        });
       }
 
       pkg.unavailable_items = unavailableItems;

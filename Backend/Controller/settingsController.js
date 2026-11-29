@@ -22,7 +22,7 @@ exports.evaluateInventoryAvailability = async () => {
 
     let pkgs = [];
     try {
-      const [pkgRows] = await pool.query('SELECT id, name FROM Packages WHERE COALESCE(is_archived, 0) = 0');
+      const [pkgRows] = await pool.query('SELECT id, name, COALESCE(main_course_limit, 0) AS main_course_limit, COALESCE(dessert_limit, 0) AS dessert_limit FROM Packages WHERE COALESCE(is_archived, 0) = 0');
       pkgs = Array.isArray(pkgRows) ? pkgRows : [];
     } catch (e) {
       pkgs = [];
@@ -31,27 +31,43 @@ exports.evaluateInventoryAvailability = async () => {
     if (pkgs.length > 0) {
       const allShortages = [];
       let availableCount = 0;
+      let availMainCount = 0;
+      let availDessertCount = 0;
+      try {
+        const [activeDishes] = await pool.query('SELECT id, category FROM Dishes WHERE COALESCE(is_archived, 0) = 0');
+        const [ingRows] = await pool.query(
+          `SELECT di.dish_id, di.qty_required, i.quantity AS current_stock, COALESCE(i.is_archived, 0) AS is_archived
+           FROM DishIngredients di
+           JOIN Inventory i ON i.id = di.inventory_id`
+        );
+        const badDishes = new Set();
+        for (const r of ingRows || []) {
+          const avail = Number(r.current_stock) || 0;
+          const reqQty = Number(r.qty_required) || 0;
+          if (Number(r.is_archived) === 1 || avail <= 0 || avail < reqQty) {
+            badDishes.add(Number(r.dish_id));
+          }
+        }
+        for (const d of activeDishes || []) {
+          if (!badDishes.has(Number(d.id))) {
+            if (String(d.category || '').toLowerCase() === 'dessert') availDessertCount += 1;
+            else availMainCount += 1;
+          }
+        }
+      } catch (e) {}
 
       for (const pkg of pkgs) {
         let pkgOk = true;
-        try {
-          const [ingRows] = await pool.query(
-            `SELECT i.name, i.quantity AS current_stock, COALESCE(i.is_archived, 0) AS is_archived, SUM(di.qty_required) AS required_qty
-             FROM (SELECT DISTINCT dish_id FROM PackageDishes WHERE package_id = ?) pd
-             JOIN DishIngredients di ON di.dish_id = pd.dish_id
-             JOIN Inventory i ON i.id = di.inventory_id
-             GROUP BY i.id, i.name, i.quantity, i.is_archived`,
-            [pkg.id]
-          );
-          for (const r of ingRows || []) {
-            const avail = Number(r.current_stock) || 0;
-            const reqQty = Number(r.required_qty) || 0;
-            if (Number(r.is_archived) === 1 || avail <= 0 || avail < reqQty) {
-              pkgOk = false;
-              allShortages.push(`${pkg.name}: ${r.name} (available ${avail}, needs ${reqQty})`);
-            }
-          }
-        } catch (e) {}
+        const mainLimit = Math.max(0, Number(pkg.main_course_limit) || 0);
+        const dessertLimit = Math.max(0, Number(pkg.dessert_limit) || 0);
+        if (mainLimit > 0 && availMainCount > 0 && availMainCount < mainLimit) {
+          pkgOk = false;
+          allShortages.push(`${pkg.name}: only ${availMainCount} main courses available (needs ${mainLimit})`);
+        }
+        if (dessertLimit > 0 && availDessertCount > 0 && availDessertCount < dessertLimit) {
+          pkgOk = false;
+          allShortages.push(`${pkg.name}: only ${availDessertCount} desserts available (needs ${dessertLimit})`);
+        }
 
         try {
           const [assetRows] = await pool.query(
