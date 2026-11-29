@@ -333,34 +333,40 @@ test('booking creation persists submitted fields and limits extra charges to int
   assert.equal(tooLongUpdate.statusCode, 400);
 });
 
-test('transport fee charges P500 within 20 km from Cainta plus P250 per 10 km tier and links Google Maps', async () => {
-  const { validatePhilippineAddress, calculateTransportFeeFromAddress, buildGoogleMapsLinks } = require(path.join(root, 'Backend/Model/address.js'));
-  const cainta = validatePhilippineAddress('123 Bonifacio Ave, Brgy. Sto. Domingo, Cainta, Rizal');
+test('transport fee uses 09 Track n Field base, gas-based van formula nationwide, and pin coords', async () => {
+  const { validatePhilippineAddress, calculateTransportFeeFromAddress, resolveAddressWithMaps, CAINTA_ORIGIN_LABEL } = require(path.join(root, 'Backend/Model/address.js'));
+  assert.ok(CAINTA_ORIGIN_LABEL.includes('09 Track n Field'));
+  const cainta = validatePhilippineAddress('09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal');
   assert.equal(cainta.valid, true);
   assert.equal(cainta.distanceKm, 0);
   assert.equal(cainta.transportFee, 500);
-  assert.ok(cainta.googleMapsUrl.includes('google.com/maps/dir/'));
-  assert.ok(cainta.googleMapsUrl.includes('Cainta'));
+  assert.ok(cainta.googleMapsUrl.includes('Track'));
 
   const exactLimit = calculateTransportFeeFromAddress('42 Dona Soledad Ave, Brgy. Don Bosco, Paranaque');
   assert.equal(exactLimit.distanceKm, 20);
   assert.equal(exactLimit.excessKm, 0);
   assert.equal(exactLimit.transportFee, 500);
 
+  // Tanay, Rizal (30 km): P500 + (10 * P25/km) = P750 (gas + van dispatch)
+  const tanay = calculateTransportFeeFromAddress('123 Rizal St., Brgy. Plaza Aldea, Tanay, Rizal');
+  assert.equal(tanay.distanceKm, 30);
+  assert.equal(tanay.excessKm, 10);
+  assert.equal(tanay.transportFee, 750);
+
   const exceeding = calculateTransportFeeFromAddress('45 Aguinaldo Highway, Brgy. Maharlika, Tagaytay, Cavite');
   assert.equal(exceeding.distanceKm, 65);
   assert.equal(exceeding.excessKm, 45);
-  assert.equal(exceeding.excessBlocks, 5);
-  assert.equal(exceeding.transportFee, 500 + (5 * 250));
+  assert.equal(exceeding.transportFee, 500 + (45 * 25));
 
   const manual = calculateTransportFeeFromAddress('123 Bonifacio Ave, Brgy. Sto. Domingo, Cainta, Rizal', 45, { enforceFloor: true });
   assert.equal(manual.distanceKm, 45);
   assert.equal(manual.excessKm, 25);
-  assert.equal(manual.excessBlocks, 3);
-  assert.equal(manual.transportFee, 1250);
+  assert.equal(manual.transportFee, 500 + (25 * 25));
 
-  const gLinks = buildGoogleMapsLinks('123 Rizal St., Antipolo, Rizal');
-  assert.ok(gLinks.googleMapsPinUrl.includes('google.com/maps/search/'));
+  // Verify pinned map coordinates anywhere nationwide (e.g., Tanay coords) compute road km + van fee.
+  const pinnedTanay = await resolveAddressWithMaps('Brgy. Tandang Kutyo, Tanay, Rizal', undefined, { lat: 14.4995, lng: 121.2856, preferPinCoords: true });
+  assert.ok(pinnedTanay.distanceKm > 15 && pinnedTanay.distanceKm < 60);
+  assert.ok(pinnedTanay.googleMapsUrl.includes('14.499500'));
 
   // Verify customer booking total + sales sync includes transport_fee & itemized breakdown fields.
   const html = read('Admin/Admin.html');
@@ -374,7 +380,7 @@ test('transport fee charges P500 within 20 km from Cainta plus P250 per 10 km ti
         id: 9, clientName: 'Maria Santos', phone: '09171234567', email: 'maria@example.com',
         eventType: 'Wedding', eventDate: '2030-05-01', eventTime: '10:00:00',
         guests: 100, package: 'Package A', address: '45 Aguinaldo Hwy, Tagaytay', status: 'completed',
-        distance_km: 65, transport_fee: 1750, additional_cost: 0, additional_guests: 0, paymentStatus: 'paid'
+        distance_km: 65, transport_fee: 1625, additional_cost: 0, additional_guests: 0, paymentStatus: 'paid'
       }]
     }),
     saveData() {}
@@ -382,9 +388,9 @@ test('transport fee charges P500 within 20 km from Cainta plus P250 per 10 km ti
   vm.runInNewContext(extract(html, 'function paymentFieldsFromRow(row)') + '\n' + extract(html, 'async function syncFromAPI()'), context);
   await context.syncFromAPI();
   assert.equal(existing.distanceKm, 65);
-  assert.equal(existing.transportFee, 1750);
+  assert.equal(existing.transportFee, 1625);
   assert.equal(existing.basePkgAmount, 25000);
-  assert.equal(existing.amount, 26750);
+  assert.equal(existing.amount, 26625);
 });
 
 test('per-dish additional menu prices scale by package pax and update dishes controller', async () => {
@@ -685,4 +691,65 @@ test('sales analytics renders SVG multi-line chart and breaks down Money In sour
   assert.equal(totalRow[2], 32750);
   assert.equal(totalRow[3], 5000);
   assert.equal(totalRow[4], 27750);
+});
+
+test('cancelled bookings and accepted cancel requests are excluded from All and shown in Cancelled section', () => {
+  for (const portalFile of ['Admin/Admin.html', 'Manager/Manager.html', 'Staff/Staff.html']) {
+    const html = read(portalFile);
+    const pills = [
+      { dataset: { filter: 'all' }, textContent: '', classList: { toggle() {} } },
+      { dataset: { filter: 'pending' }, textContent: '', classList: { toggle() {} } },
+      { dataset: { filter: 'confirmed' }, textContent: '', classList: { toggle() {} } },
+      { dataset: { filter: 'cancelled' }, textContent: '', classList: { toggle() {} } },
+      { dataset: { filter: 'requests' }, textContent: '', classList: { toggle() {} } }
+    ];
+    const tbody = { innerHTML: '' };
+    const activeBtn = { className: '', textContent: '' };
+    const archiveBtn = { className: '', textContent: '' };
+    const pillsEl = { style: {} };
+    const ctx = {
+      bookingStatusFilter: 'all',
+      bookingArchiveView: false,
+      window: {
+        compareBookingNewest: (a, b) => String(a.id).localeCompare(String(b.id)),
+        NardsUI: { can: () => true }
+      },
+      data: {
+        bookings: [
+          { id: 'DB-1', client: 'Active Client', event: 'Wedding', date: '2030-05-01', guests: 50, package: 'Package A', amount: 25000, status: 'Confirmed', archived: false },
+          { id: 'DB-2', client: 'Cancelled Client', event: 'Birthday', date: '2030-05-02', guests: 50, package: 'Package A', amount: 25000, status: 'Cancelled', archived: true, requestType: 'cancel', requestHandled: true }
+        ]
+      },
+      document: {
+        getElementById: (id) => {
+          if (id === 'bookings-tbody') return tbody;
+          if (id === 'booking-active-btn') return activeBtn;
+          if (id === 'booking-archive-btn') return archiveBtn;
+          if (id === 'booking-status-pills') return pillsEl;
+          return { value: '' };
+        },
+        querySelectorAll: () => pills
+      },
+      auditEscape: (s) => String(s || ''),
+      fmtDate: (d) => String(d || ''),
+      fmtTime: (t) => String(t || ''),
+      fmtMoney: (n) => '₱' + Number(n || 0),
+      statusBadge: (s) => String(s || '')
+    };
+
+    vm.runInNewContext(extract(html, 'function renderBookings()'), ctx);
+
+    // Default "All" view must exclude Cancelled bookings (even archived cancel-request bookings).
+    ctx.renderBookings();
+    assert.ok(tbody.innerHTML.includes('Active Client'), `${portalFile}: expected Active Client in All view`);
+    assert.ok(!tbody.innerHTML.includes('Cancelled Client'), `${portalFile}: expected Cancelled Client removed from All view`);
+    assert.equal(pills[0].textContent, 'All (1)');
+    assert.equal(pills[3].textContent, 'Cancelled (1)');
+
+    // Switching to "Cancelled" pill shows Cancelled Client.
+    ctx.bookingStatusFilter = 'cancelled';
+    ctx.renderBookings();
+    assert.ok(tbody.innerHTML.includes('Cancelled Client'), `${portalFile}: expected Cancelled Client in Cancelled section`);
+    assert.ok(!tbody.innerHTML.includes('Active Client'), `${portalFile}: expected Active Client excluded from Cancelled section`);
+  }
 });

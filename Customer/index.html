@@ -7,6 +7,7 @@
 <link rel="icon" type="image/png" href="/Customer/nards-favicon.png">
 <link rel="apple-touch-icon" href="/Customer/nards-favicon.png">
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;0,700;1,400;1,600&family=DM+Sans:wght@300;400;500;600&family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link rel="stylesheet" href="Style.css">
 <style>
   .customer-auth-status {
@@ -597,11 +598,26 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
             <input type="text" id="name" name="clientName" placeholder="Your full name" required pattern="[A-Za-z\u00C0-\u00FF][A-Za-z\u00C0-\u00FF'\- ]*" title="Letters only. Numbers are not allowed in the name." autocomplete="name">
           </div>
           <div class="form-group">
-            <label for="address">Venue / Address <small style="font-weight:400;color:var(--muted)">(Linked to Google Maps)</small></label>
-            <input type="text" id="address" name="address" placeholder="e.g. 123 Rizal St., Brgy. San Jose, Quezon City" maxlength="200" required>
+            <label for="address">Venue / Address <small style="font-weight:400;color:var(--muted)">(Type or Pin on Map below)</small></label>
+            <input type="text" id="address" name="address" placeholder="e.g. Tanay, Rizal or click anywhere on the map below" maxlength="200" required>
             <small id="address-msg" style="display:none;color:#c0392b"></small>
             <div id="address-gmaps-box" style="display:none;margin-top:8px"></div>
           </div>
+        </div>
+
+        <div id="cust-venue-pin-panel" style="margin:6px 0 18px;padding:12px 14px;border-radius:12px;background:#fffdf8;border:1px solid #e2d2b4">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+            <div style="font-size:12.5px;color:#4a371c;line-height:1.4">
+              <strong>&#128205; Pin Event Venue (Nationwide Map):</strong> Click or drag pin on the map to set exact venue.<br>
+              <small style="color:#786448">Starting Base: <strong>09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal</strong></small>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" id="cust-locate-addr-btn" onclick="locateTypedAddressOnMap()" style="padding:5px 10px;border-radius:7px;border:1px solid #b88c42;background:#fff;color:#6f4b16;font-size:12px;font-weight:600;cursor:pointer">&#128269; Locate Typed Address</button>
+              <button type="button" onclick="resetVenueMapPin()" style="padding:5px 10px;border-radius:7px;border:1px solid #d7c7a7;background:#faf5ea;color:#5a4a33;font-size:12px;font-weight:600;cursor:pointer">Center Base</button>
+            </div>
+          </div>
+          <div id="cust-pin-map" style="height:250px;width:100%;border-radius:10px;border:1px solid #dfd0b4;z-index:1;background:#efe8d8"></div>
+          <small id="cust-pin-status" style="display:block;margin-top:6px;font-size:12px;color:#6b573b">Pin coordinates: Not pinned yet &mdash; click anywhere on the map or enter your address above.</small>
         </div>
 
         <div class="form-row">
@@ -647,9 +663,9 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
             <small id="guests-msg" style="display:none;color:#c0392b"></small>
           </div>
           <div class="form-group">
-            <label for="distance-km">Distance from Cainta (km) <small style="font-weight:400;color:var(--muted)">(&#8369;500 within 20 km + &#8369;250 / 10 km tier)</small></label>
-            <input type="number" id="distance-km" name="distanceKm" min="0" step="0.5" placeholder="0 (auto-computed via Google Maps / venue)">
-            <small id="transport-preview" style="color:#5a4a33;display:block;margin-top:4px">Transport Fee: &#8369;500 (covers up to 20 km from Cainta, Rizal).</small>
+            <label for="distance-km">Distance from Base (km) <small style="font-weight:400;color:var(--muted)">(&#8369;500 within 20 km + &#8369;25/km van gas &amp; dispatch nationwide)</small></label>
+            <input type="number" id="distance-km" name="distanceKm" min="0" step="0.5" placeholder="0 (auto-computed from map pin)">
+            <small id="transport-preview" style="color:#5a4a33;display:block;margin-top:4px">Van Transport Fee: &#8369;500 (within 20 km of 09 Track n Field, San Juan, Cainta; +&#8369;25/km nationwide).</small>
             <small id="distance-msg" style="display:none;color:#c0392b"></small>
           </div>
         </div>
@@ -758,7 +774,7 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
           <div class="contact-icon">&#128205;</div>
           <div>
             <div class="contact-detail-label">Location</div>
-            <a class="contact-detail-value map-link" href="https://www.google.com/maps/search/?api=1&query=Nards+Catering+Cainta+Rizal+Philippines" target="_blank" rel="noopener noreferrer">Cainta, Rizal, Philippines</a>
+            <a class="contact-detail-value map-link" href="https://www.google.com/maps/search/?api=1&query=09+Track+n+Field+New+St+Francis+Village+Brgy+San+Juan+Cainta+Rizal" target="_blank" rel="noopener noreferrer">09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal</a>
           </div>
         </div>
         <div class="contact-item reveal reveal-delay-4">
@@ -770,10 +786,10 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
         </div>
       </div>
       <div class="reveal reveal-delay-2">
-        <a class="contact-map-placeholder map-link" href="https://www.google.com/maps/search/?api=1&query=Nards+Catering+Cainta+Rizal+Philippines" target="_blank" rel="noopener noreferrer">
+        <a class="contact-map-placeholder map-link" href="https://www.google.com/maps/search/?api=1&query=09+Track+n+Field+New+St+Francis+Village+Brgy+San+Juan+Cainta+Rizal" target="_blank" rel="noopener noreferrer">
           <div class="map-icon">&#128205;</div>
-          <span>Cainta, Rizal</span>
-          <span style="font-size:12px;opacity:.6">Metro Manila, Philippines</span>
+          <span>09 Track n Field, New St. Francis Village</span>
+          <span style="font-size:12px;opacity:.7">Brgy. San Juan, Cainta, Rizal &middot; Metro Manila / Nationwide Service</span>
         </a>
       </div>
     </div>
@@ -788,6 +804,7 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
 </footer>
 
 
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="/node_modules/sweetalert2/dist/sweetalert2.all.min.js"></script>
 <script src="/Customer/name-validator.js"></script>
 <script>
@@ -1337,14 +1354,20 @@ function fieldMsg(inputId, msgId, text) {
 const ADDITIONAL_GUEST_RATE = 350;
 const CAINTA_BASE_FEE = 500;
 const CAINTA_FREE_KM = 20;
-const EXCESS_BLOCK_KM = 10;
-const EXCESS_BLOCK_FEE = 250;
-const CAINTA_GMAPS_ORIGIN = 'Nards Catering, Cainta, Rizal, Philippines';
+const EXCESS_KM_RATE = 25;
+const VAN_FUEL_PER_LITER = 65;
+const VAN_KM_PER_LITER = 9;
+const CAINTA_GMAPS_ORIGIN = '09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal';
+const CAINTA_BASE_COORDS = { lat: 14.5762, lng: 121.1165 };
 window._estimatedDistanceKm = 0;
 window._custManualDistance = false;
+window._custVenueLat = null;
+window._custVenueLng = null;
 
-function buildCustGoogleMapsUrl(address) {
-  const dest = encodeURIComponent(String(address || '').trim());
+function buildCustGoogleMapsUrl(address, lat, lng) {
+  const hasCoords = Number.isFinite(Number(lat)) && Number.isFinite(Number(lng));
+  const destRaw = hasCoords ? `${Number(lat).toFixed(6)},${Number(lng).toFixed(6)}` : String(address || '').trim();
+  const dest = encodeURIComponent(destRaw);
   const origin = encodeURIComponent(CAINTA_GMAPS_ORIGIN);
   return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${dest}&travelmode=driving`;
 }
@@ -1355,20 +1378,21 @@ function getTransportDetails() {
   const parsed = raw !== '' ? Number(raw) : Number(window._estimatedDistanceKm || 0);
   const km = Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 10) / 10 : 0;
   const excessKm = Math.max(0, Math.round((km - CAINTA_FREE_KM) * 10) / 10);
-  const excessBlocks = excessKm > 0 ? Math.ceil(excessKm / EXCESS_BLOCK_KM) : 0;
-  const excessFee = excessBlocks * EXCESS_BLOCK_FEE;
+  const excessFee = Math.round(excessKm * EXCESS_KM_RATE);
+  const roundTripKm = Math.round(km * 2 * 10) / 10;
+  const roundTripFuel = Math.round((roundTripKm / VAN_KM_PER_LITER) * VAN_FUEL_PER_LITER);
   const transportFee = CAINTA_BASE_FEE + excessFee;
-  return { distanceKm: km, excessKm, excessBlocks, excessFee, transportFee };
+  return { distanceKm: km, roundTripKm, roundTripFuel, excessKm, excessFee, transportFee };
 }
 
 function updateTransportPreview() {
   const el = document.getElementById('transport-preview');
   if (!el) return;
   const t = getTransportDetails();
-  if (t.excessBlocks > 0) {
-    el.textContent = `Transport Fee: \u20b1${t.transportFee.toLocaleString('en-PH')} (${t.distanceKm} km from Cainta: \u20b1500 base within 20 km + ${t.excessBlocks} \u00d7 10km tier \u00d7 \u20b1250)`;
+  if (t.excessKm > 0) {
+    el.textContent = `Van Transport Fee: \u20b1${t.transportFee.toLocaleString('en-PH')} (${t.distanceKm} km / ${t.roundTripKm} km round-trip \u2014 \u20b1500 base + ${t.excessKm} excess km \u00d7 \u20b125/km [est. ~\u20b1${t.roundTripFuel.toLocaleString('en-PH')} gas @ \u20b1${VAN_FUEL_PER_LITER}/L + dispatch])`;
   } else {
-    el.textContent = `Transport Fee: \u20b1${CAINTA_BASE_FEE} (${t.distanceKm > 0 ? t.distanceKm + ' km from Cainta \u2014 ' : ''}within 20 km Cainta base)`;
+    el.textContent = `Van Transport Fee: \u20b1${CAINTA_BASE_FEE} (${t.distanceKm > 0 ? t.distanceKm + ' km from Brgy. San Juan, Cainta \u2014 ' : ''}within 20 km base radius)`;
   }
 }
 
@@ -1414,8 +1438,9 @@ function getSelectedPackageDetails() {
     extraMenus,
     extraMenuCost,
     distanceKm: t.distanceKm,
+    roundTripKm: t.roundTripKm,
+    roundTripFuel: t.roundTripFuel,
     excessKm: t.excessKm,
-    excessBlocks: t.excessBlocks,
     excessFee: t.excessFee,
     transportFee: t.transportFee,
     adjustedPrice
@@ -1583,13 +1608,146 @@ function escHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+let custPinMap = null;
+let custVenueMarker = null;
+let custRouteLine = null;
+
+function formatPhPinAddress(geo, lat, lng) {
+  const a = (geo && geo.address) || {};
+  const street = a.road || a.pedestrian || a.residential || a.neighbourhood || a.subdivision || a.amenity || '';
+  const brgy = a.quarter || a.village || a.suburb || a.city_district || '';
+  const city = a.city || a.town || a.municipality || '';
+  const prov = a.province || a.state || a.region || '';
+  const parts = [];
+  if (street) parts.push(street);
+  if (brgy) parts.push(/^brgy\b|barangay/i.test(brgy) ? brgy : `Brgy. ${brgy}`);
+  if (city) parts.push(city);
+  if (prov && prov.toLowerCase() !== city.toLowerCase()) parts.push(prov);
+  if (parts.length >= 2) return parts.join(', ').slice(0, 190);
+  if (geo && geo.display_name) return String(geo.display_name).split(',').slice(0, 4).join(',').trim().slice(0, 190);
+  return `Pinned Venue (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+}
+
+async function applyPinnedVenueCoords(lat, lng, options = {}) {
+  const numLat = Number(lat);
+  const numLng = Number(lng);
+  if (!Number.isFinite(numLat) || !Number.isFinite(numLng)) return;
+  window._custVenueLat = Number(numLat.toFixed(6));
+  window._custVenueLng = Number(numLng.toFixed(6));
+
+  if (custPinMap && typeof L !== 'undefined') {
+    if (!custVenueMarker) {
+      custVenueMarker = L.marker([window._custVenueLat, window._custVenueLng], { draggable: true }).addTo(custPinMap);
+      custVenueMarker.on('dragend', () => {
+        const pos = custVenueMarker.getLatLng();
+        applyPinnedVenueCoords(pos.lat, pos.lng, { reverseGeocode: true });
+      });
+    } else {
+      custVenueMarker.setLatLng([window._custVenueLat, window._custVenueLng]);
+    }
+    custVenueMarker.bindPopup('<strong>Event Venue Pin</strong><br>' + (document.getElementById('address')?.value || 'Selected location')).openPopup();
+    if (custRouteLine) {
+      custRouteLine.setLatLngs([[CAINTA_BASE_COORDS.lat, CAINTA_BASE_COORDS.lng], [window._custVenueLat, window._custVenueLng]]);
+    } else {
+      custRouteLine = L.polyline([[CAINTA_BASE_COORDS.lat, CAINTA_BASE_COORDS.lng], [window._custVenueLat, window._custVenueLng]], {
+        color: '#92400e', weight: 3, dashArray: '6 6', opacity: 0.85
+      }).addTo(custPinMap);
+    }
+    if (!options.skipFit) {
+      try {
+        custPinMap.fitBounds([[CAINTA_BASE_COORDS.lat, CAINTA_BASE_COORDS.lng], [window._custVenueLat, window._custVenueLng]], { padding: [36, 36], maxZoom: 14 });
+      } catch (e) {}
+    }
+  }
+
+  const statusEl = document.getElementById('cust-pin-status');
+  if (statusEl) {
+    statusEl.textContent = `Pinned coordinates: ${window._custVenueLat}, ${window._custVenueLng} (Computing van route from Brgy. San Juan, Cainta...)`;
+  }
+
+  if (options.reverseGeocode) {
+    try {
+      const rev = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${window._custVenueLat}&lon=${window._custVenueLng}&addressdetails=1`);
+      if (rev && rev.ok) {
+        const geo = await rev.json().catch(() => null);
+        const formatted = formatPhPinAddress(geo, window._custVenueLat, window._custVenueLng);
+        const addrInput = document.getElementById('address');
+        if (addrInput && formatted) addrInput.value = formatted;
+      }
+    } catch (e) {}
+  }
+
+  window._custManualDistance = false;
+  await checkAddress();
+  if (statusEl && window._custVenueLat != null) {
+    const t = getTransportDetails();
+    statusEl.textContent = `Pinned: ${window._custVenueLat}, ${window._custVenueLng} · ${t.distanceKm} km from Base (₱${t.transportFee.toLocaleString('en-PH')} van transport fee)`;
+  }
+}
+
+async function locateTypedAddressOnMap() {
+  const addrInput = document.getElementById('address');
+  const statusEl = document.getElementById('cust-pin-status');
+  const raw = String(addrInput?.value || '').trim();
+  if (!raw) {
+    if (statusEl) statusEl.textContent = 'Type a venue address first, then click Locate Typed Address.';
+    return;
+  }
+  if (statusEl) statusEl.textContent = 'Searching address across the Philippines...';
+  try {
+    const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&countrycodes=ph&limit=1&q=${encodeURIComponent(raw)}`);
+    const hits = res && res.ok ? await res.json().catch(() => []) : [];
+    if (Array.isArray(hits) && hits[0] && hits[0].lat != null && hits[0].lon != null) {
+      await applyPinnedVenueCoords(Number(hits[0].lat), Number(hits[0].lon), { reverseGeocode: false });
+    } else {
+      if (statusEl) statusEl.textContent = 'Could not pinpoint exact street on map — computing fee from address lookup instead.';
+      await checkAddress();
+    }
+  } catch (e) {
+    await checkAddress();
+  }
+}
+
+function resetVenueMapPin() {
+  window._custVenueLat = null;
+  window._custVenueLng = null;
+  if (custPinMap) {
+    if (custVenueMarker) { custPinMap.removeLayer(custVenueMarker); custVenueMarker = null; }
+    if (custRouteLine) { custPinMap.removeLayer(custRouteLine); custRouteLine = null; }
+    custPinMap.setView([CAINTA_BASE_COORDS.lat, CAINTA_BASE_COORDS.lng], 11);
+  }
+  const statusEl = document.getElementById('cust-pin-status');
+  if (statusEl) statusEl.textContent = 'Pin cleared — centered on Nard\'s Catering Base (09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal).';
+}
+
+function initCustomerPinMap() {
+  const container = document.getElementById('cust-pin-map');
+  if (!container || custPinMap || typeof L === 'undefined') return;
+  try {
+    custPinMap = L.map(container).setView([CAINTA_BASE_COORDS.lat, CAINTA_BASE_COORDS.lng], 11);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(custPinMap);
+    const baseMarker = L.circleMarker([CAINTA_BASE_COORDS.lat, CAINTA_BASE_COORDS.lng], {
+      radius: 9, color: '#3A2D1A', weight: 3, fillColor: '#d97706', fillOpacity: 0.95
+    }).addTo(custPinMap);
+    baseMarker.bindPopup('<strong>Nard\'s Catering Starting Base</strong><br>09 Track n Field, New St. Francis Village,<br>Brgy. San Juan, Cainta, Rizal');
+    custPinMap.on('click', (ev) => {
+      if (!ev || !ev.latlng) return;
+      applyPinnedVenueCoords(ev.latlng.lat, ev.latlng.lng, { reverseGeocode: true });
+    });
+    setTimeout(() => { try { custPinMap.invalidateSize(); } catch (e) {} }, 400);
+  } catch (e) {}
+}
+
 function toggleCustMapPreview() {
   const frameWrap = document.getElementById('cust-gmaps-frame-wrap');
   const btn = document.getElementById('cust-gmaps-toggle-btn');
   if (!frameWrap) return;
   const open = frameWrap.style.display === 'none';
   frameWrap.style.display = open ? 'block' : 'none';
-  if (btn) btn.textContent = open ? 'Hide Map Preview' : 'Preview on Map';
+  if (btn) btn.textContent = open ? 'Hide Map Preview' : 'Google Maps Preview';
 }
 
 function updateAddressMapBox(rawAddr, result) {
@@ -1601,18 +1759,26 @@ function updateAddressMapBox(rawAddr, result) {
     box.innerHTML = '';
     return;
   }
-  const routeUrl = result.googleMapsUrl || buildCustGoogleMapsUrl(addr);
-  const embedSrc = `https://maps.google.com/maps?q=${encodeURIComponent(addr)}&t=&z=14&ie=UTF8&iwloc=&output=embed`;
+  const pinLat = result.lat ?? window._custVenueLat;
+  const pinLng = result.lon ?? window._custVenueLng;
+  const routeUrl = result.googleMapsUrl || buildCustGoogleMapsUrl(addr, pinLat, pinLng);
+  const embedTarget = (Number.isFinite(Number(pinLat)) && Number.isFinite(Number(pinLng)))
+    ? `${Number(pinLat).toFixed(6)},${Number(pinLng).toFixed(6)}`
+    : addr;
+  const embedSrc = `https://maps.google.com/maps?q=${encodeURIComponent(embedTarget)}&t=&z=14&ie=UTF8&iwloc=&output=embed`;
   const distText = typeof result.distanceKm === 'number'
-    ? `Est. ${result.distanceKm} km from Cainta, Rizal`
-    : 'Route from Cainta, Rizal';
+    ? `${result.distanceKm} km from Brgy. San Juan, Cainta`
+    : 'Route from Brgy. San Juan, Cainta';
+  const feeText = typeof result.transportFee === 'number'
+    ? ` · Van Fee: ₱${Number(result.transportFee).toLocaleString('en-PH')}`
+    : '';
   box.style.display = 'block';
   box.innerHTML = `
     <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:#f8f4ec;border:1px solid #e2d2b4;font-size:12.5px;color:#4a371c">
-      <span>&#128205; <strong>Google Maps Linked:</strong> ${escHtml(distText)}</span>
+      <span>&#128205; <strong>Maps Route Linked:</strong> ${escHtml(distText + feeText)}</span>
       <span style="display:flex;gap:8px;align-items:center">
-        <a href="${escHtml(routeUrl)}" target="_blank" rel="noopener noreferrer" style="color:#92400e;font-weight:700;text-decoration:underline">Open Route &#8599;</a>
-        <button type="button" id="cust-gmaps-toggle-btn" onclick="toggleCustMapPreview()" style="padding:3px 9px;border-radius:6px;border:1px solid #d4b886;background:#fff;color:#5a3e1b;font-size:12px;font-weight:600;cursor:pointer">Preview on Map</button>
+        <a href="${escHtml(routeUrl)}" target="_blank" rel="noopener noreferrer" style="color:#92400e;font-weight:700;text-decoration:underline">Google Maps Route &#8599;</a>
+        <button type="button" id="cust-gmaps-toggle-btn" onclick="toggleCustMapPreview()" style="padding:3px 9px;border-radius:6px;border:1px solid #d4b886;background:#fff;color:#5a3e1b;font-size:12px;font-weight:600;cursor:pointer">Google Maps Preview</button>
       </span>
     </div>
     <div id="cust-gmaps-frame-wrap" style="display:none;margin-top:8px;border-radius:10px;overflow:hidden;border:1px solid #e2d2b4">
@@ -1626,6 +1792,10 @@ async function checkAddress() {
   const msg = document.getElementById('address-msg');
   const distInput = document.getElementById('distance-km');
   const payload = { address: input.value };
+  if (Number.isFinite(Number(window._custVenueLat)) && Number.isFinite(Number(window._custVenueLng)) && window._custVenueLat !== null) {
+    payload.venueLat = window._custVenueLat;
+    payload.venueLng = window._custVenueLng;
+  }
   if (window._custManualDistance && distInput && distInput.value.trim() !== '') {
     payload.distanceKm = distInput.value.trim();
   }
@@ -1642,6 +1812,9 @@ async function checkAddress() {
     if (result.valid && typeof result.distanceKm === 'number') {
       window._estimatedDistanceKm = Number(result.estimatedDistanceKm ?? result.distanceKm) || 0;
       if (distInput) distInput.value = result.distanceKm;
+      if (result.lat != null && result.lon != null && window._custVenueLat === null) {
+        applyPinnedVenueCoords(result.lat, result.lon, { reverseGeocode: false, skipFit: false });
+      }
       updateCustomerPricing();
     }
     updateAddressMapBox(input.value, result);
@@ -1650,6 +1823,7 @@ async function checkAddress() {
     return true;
   }
 }
+initCustomerPinMap();
 document.getElementById('name').addEventListener('input', (e) => {
   const cleaned = e.target.value.replace(/[^A-Za-z\u00C0-\u00FF'\- ]/g, '');
   if (cleaned !== e.target.value) e.target.value = cleaned;
@@ -2773,10 +2947,10 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
   const menuSummaryLine = finalPkgInfo.menuLimit === 0
     ? `All Main Courses & ${dessertLine}`
     : `${finalPkgInfo.chosenMainDishes.join(', ')} | ${dessertLine}${finalPkgInfo.extraMenus > 0 ? ` (+${finalPkgInfo.extraMenus} extra = +₱${finalPkgInfo.extraMenuCost.toLocaleString('en-PH')})` : ''}`;
-  const transportConfirmNote = finalPkgInfo.excessBlocks > 0
-    ? `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm} km from Cainta \u2014 \u20b1500 within 20 km + ${finalPkgInfo.excessBlocks} \u00d7 10km tier \u00d7 \u20b1250)`
-    : `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm > 0 ? finalPkgInfo.distanceKm + ' km from Cainta \u2014 ' : ''}within 20 km Cainta base)`;
-  const confirmMapsUrl = buildCustGoogleMapsUrl(data.address);
+  const transportConfirmNote = finalPkgInfo.excessKm > 0
+    ? `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm} km from Brgy. San Juan, Cainta \u2014 \u20b1500 base + ${finalPkgInfo.excessKm} excess km \u00d7 \u20b125/km van gas & dispatch)`
+    : `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm > 0 ? finalPkgInfo.distanceKm + ' km from Brgy. San Juan, Cainta \u2014 ' : ''}within 20 km base)`;
+  const confirmMapsUrl = buildCustGoogleMapsUrl(data.address, window._custVenueLat, window._custVenueLng);
   const confirmation = await Swal.fire({
     title: 'Confirm your booking',
     html: `<div style="text-align:left;line-height:1.9">
@@ -2804,6 +2978,10 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
   const formData = new FormData();
   Object.entries(data).forEach(([k, v]) => formData.append(k, v));
   formData.append('distanceKm', String(finalPkgInfo.distanceKm));
+  if (Number.isFinite(Number(window._custVenueLat)) && Number.isFinite(Number(window._custVenueLng)) && window._custVenueLat !== null) {
+    formData.append('venueLat', String(window._custVenueLat));
+    formData.append('venueLng', String(window._custVenueLng));
+  }
   formData.append('selectedMenus', JSON.stringify(finalPkgInfo.chosenMainDishes));
   formData.append('selectedDesserts', JSON.stringify(finalPkgInfo.chosenDesserts));
   formData.append('paymentOption', paymentOption);
@@ -2829,6 +3007,7 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
       e.target.reset();
       window._estimatedDistanceKm = 0;
       window._custManualDistance = false;
+      resetVenueMapPin();
       updateTransportPreview();
       clearReceiptPreview();
       renderCustomerMenuPicker();

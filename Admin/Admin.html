@@ -556,8 +556,8 @@
       <div class="form-group"><label>Package Price (₱)</label><input id="bk-pkgprice" type="number" readonly placeholder="Auto-filled from package"></div>
       <div class="form-group"><label>Additional Request</label><input id="bk-addreq" type="text" maxlength="500" placeholder="e.g. Extra dessert station"></div>
       <div class="form-group"><label>Additional Cost (₱)</label><input id="bk-addcost" type="number" min="0" placeholder="0"></div>
-      <div class="form-group"><label>Distance from Cainta (km)</label><input id="bk-distance" type="number" min="0" step="0.5" placeholder="0 (20 km base)"></div>
-      <div class="form-group"><label>Transport Fee (&#8369;) <small>(&#8369;500 within 20km + &#8369;250/10km tier)</small></label><input id="bk-transportfee" type="number" readonly value="500"></div>
+      <div class="form-group"><label>Distance from Base (km)</label><input id="bk-distance" type="number" min="0" step="0.5" placeholder="0 (20 km base)"></div>
+      <div class="form-group"><label>Transport Fee (&#8369;) <small>(&#8369;500 within 20km + &#8369;25/km van gas &amp; dispatch)</small></label><input id="bk-transportfee" type="number" readonly value="500"></div>
       <div class="form-group"><label>Total Amount (₱) *</label><input id="bk-amount" type="number" min="0" readonly placeholder="Auto-computed"></div>
       <div class="form-group"><label>Down Payment (₱) <small>(20%)</small></label><input id="bk-dp" type="number" min="0" readonly placeholder="Auto-computed"></div>
       <div class="form-group"><label>Status</label>
@@ -2203,13 +2203,15 @@ function setBookingStatusFilter(filter) {
 function renderBookings() {
   const search = (document.getElementById('booking-search')?.value || '').toLowerCase();
   const base = data.bookings.filter(b => b.status !== 'Completed');
+  const active = base.filter(b => b.status !== 'Cancelled');
+  const cancelledList = base.filter(b => b.status === 'Cancelled');
 
   const counts = {
-    all: base.length,
-    pending: base.filter(b => b.status === 'Pending').length,
-    confirmed: base.filter(b => b.status === 'Confirmed').length,
-    cancelled: base.filter(b => b.status === 'Cancelled').length,
-    requests: base.filter(b => b.requestType && !b.requestHandled).length
+    all: active.length,
+    pending: active.filter(b => b.status === 'Pending').length,
+    confirmed: active.filter(b => b.status === 'Confirmed').length,
+    cancelled: cancelledList.length,
+    requests: active.filter(b => b.requestType && !b.requestHandled).length
   };
   document.querySelectorAll('#booking-status-pills .bk-pill').forEach(btn => {
     const key = btn.dataset.filter;
@@ -2218,10 +2220,10 @@ function renderBookings() {
     btn.classList.toggle('active', key === bookingStatusFilter);
   });
 
-  const items = base.filter(b => {
+  const source = bookingStatusFilter === 'cancelled' ? cancelledList : active;
+  const items = source.filter(b => {
     if (bookingStatusFilter === 'pending' && b.status !== 'Pending') return false;
     if (bookingStatusFilter === 'confirmed' && b.status !== 'Confirmed') return false;
-    if (bookingStatusFilter === 'cancelled' && b.status !== 'Cancelled') return false;
     if (bookingStatusFilter === 'requests' && !(b.requestType && !b.requestHandled)) return false;
     return !search
       || String(b.client || '').toLowerCase().includes(search)
@@ -2513,7 +2515,7 @@ function showConfirmation(booking) {
       <div class="confirm-field"><label>Email</label><p>${auditEscape(booking.email || '—')}</p></div>
       <div class="confirm-field"><label>Event Type</label><p>${auditEscape(booking.event || '—')}</p></div>
       <div class="confirm-field"><label>Date & Time</label><p>${auditEscape(fmtDate(booking.date))} ${booking.time ? 'at ' + auditEscape(booking.time) : ''}</p></div>
-      <div class="confirm-field"><label>Venue</label><p>${auditEscape(booking.venue || 'TBD')}${booking.venue ? ` <a href="https://www.google.com/maps/dir/?api=1&origin=Nards+Catering%2C+Cainta%2C+Rizal%2C+Philippines&destination=${encodeURIComponent(booking.venue)}&travelmode=driving" target="_blank" rel="noopener" style="color:var(--gold);font-size:12px;margin-left:6px;text-decoration:underline">Google Maps &#8599;</a>` : ''}</p></div>
+      <div class="confirm-field"><label>Venue</label><p>${auditEscape(booking.venue || 'TBD')}${booking.venue ? ` <a href="https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent('09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal')}&destination=${encodeURIComponent(booking.venue)}&travelmode=driving" target="_blank" rel="noopener" style="color:var(--gold);font-size:12px;margin-left:6px;text-decoration:underline">Google Maps &#8599;</a>` : ''}</p></div>
       <div class="confirm-field"><label>No. of Guests</label><p>${auditEscape(booking.guests || '—')} pax</p></div>
       <div class="confirm-field"><label>Package</label><p>${auditEscape(booking.package || 'TBD')}</p></div>
       <div class="confirm-field"><label>Down Payment (20%)</label><p>${fmtMoney(dp)}</p></div>
@@ -2523,9 +2525,10 @@ function showConfirmation(booking) {
       ${booking.paymentProof ? `<div class="confirm-field"><label>Receipt</label><p><a class="btn btn-primary btn-sm" href="${auditEscape(booking.paymentProof)}" target="_blank" rel="noopener" style="text-decoration:none">View receipt</a></p></div>` : ''}
       ${booking.addReq ? `<div class="confirm-field" style="grid-column:1/-1"><label>Additional Request</label><p>${auditEscape(booking.addReq)}</p></div>` : ''}
       ${booking.addCost ? `<div class="confirm-field"><label>Additional Cost</label><p>${fmtMoney(booking.addCost)}</p></div>` : ''}
-      ${booking.transportFee > 0 ? `<div class="confirm-field"><label>Transport Fee</label><p>${fmtMoney(booking.transportFee)}${booking.distanceKm > 0 ? ` (${auditEscape(booking.distanceKm)} km from Cainta)` : ' (Cainta 20 km base)'}</p></div>` : ''}
+      ${booking.transportFee > 0 ? `<div class="confirm-field"><label>Transport Fee</label><p>${fmtMoney(booking.transportFee)}${booking.distanceKm > 0 ? ` (${auditEscape(booking.distanceKm)} km from San Juan, Cainta)` : ' (20 km base)'}</p></div>` : ''}
       ${booking.damageFee > 0 ? `<div class="confirm-field"><label>Damage / Conflict Fee</label><p>${fmtMoney(booking.damageFee)} (${booking.damageFeePaid ? 'Paid & Included in Sales' : 'Unpaid'})</p></div>` : ''}
       ${booking.damageConflictNotes ? `<div class="confirm-field" style="grid-column:1/-1"><label>Completion Conflict / Asset Return Notes</label><p>${auditEscape(booking.damageConflictNotes)}</p></div>` : ''}
+      ${booking.requestType ? `<div class="confirm-field" style="grid-column:1/-1"><label>${booking.requestType === 'cancel' ? 'Customer Cancellation Request' : 'Customer Reschedule Request'} ${booking.requestHandled ? '(' + (booking.requestDecision || 'handled') + ')' : '(pending)'}</label><p>${booking.requestNewDate ? 'Preferred new date &amp; time: ' + auditEscape(fmtDate(booking.requestNewDate)) + (booking.requestNewTime ? ' at ' + auditEscape(booking.requestNewTime) : '') + '<br>' : ''}${auditEscape(booking.requestReason || '')}</p>${booking.requestResponse ? '<p><em>Your reply: ' + auditEscape(booking.requestResponse) + '</em></p>' : ''}${booking.requestHandled || !String(booking.id).startsWith('DB-') ? '' : `<div style="display:flex;gap:6px;margin-top:8px"><button class="btn btn-success btn-sm" onclick="resolveRequest('${booking.id}', 'approved')">${booking.requestType === 'cancel' ? 'Approve cancellation' : 'Approve'}</button>${booking.requestType === 'cancel' ? '' : `<button class="btn btn-danger btn-sm" onclick="resolveRequest('${booking.id}', 'declined')">Decline</button>`}</div>`}</div>` : ''}
       ${booking.notes ? `<div class="confirm-field" style="grid-column:1/-1"><label>Special Notes</label><p>${auditEscape(booking.notes)}</p></div>` : ''}
     </div>
     <div class="confirm-total">
@@ -2545,6 +2548,53 @@ function showConfirmation(booking) {
 
 
 
+
+async function resolveRequest(id, decision) {
+  const b = data.bookings.find(x => x.id === id);
+  if (!b) return;
+  const word = b.requestType === 'cancel' ? 'cancellation' : 'reschedule';
+  const note = await Swal.fire({
+    title: `${decision === 'approved' ? 'Approve' : 'Decline'} this ${word} request?`,
+    input: 'textarea',
+    inputLabel: 'Message to the customer (optional)',
+    showCancelButton: true,
+    confirmButtonText: decision === 'approved' ? 'Approve' : 'Decline'
+  });
+  if (!note.isConfirmed) return;
+  const response = String(note.value || '').trim();
+  const dbId = String(id).replace('DB-', '');
+  try {
+    if (decision === 'approved' && b.requestType === 'cancel' && b.status !== 'Cancelled') {
+      const r1 = await fetch(`${API}/bookings/${dbId}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'cancelled', cancellationReason: 'Cancelled at customer request: ' + (b.requestReason || '') })
+      });
+      if (!r1.ok) { const o = await r1.json().catch(() => ({})); notify(o.error || 'Could not cancel the booking.', '❌'); return; }
+      b.status = 'Cancelled';
+      b.cancellationReason = 'Cancelled at customer request: ' + (b.requestReason || '');
+    }
+    const res = await fetch(`${API}/bookings/${dbId}/request/resolve`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision, response })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) { notify(out.error || 'Could not update the request.', '❌'); return; }
+    b.requestHandled = true;
+    b.requestDecision = decision;
+    b.requestResponse = response;
+    if (decision === 'approved' && b.requestType === 'reschedule') { b.date = b.requestNewDate; b.time = b.requestNewTime; }
+    if (decision === 'approved' && b.requestType === 'cancel') {
+      if (typeof syncInventoryFromAPI === 'function') await syncInventoryFromAPI();
+      if (typeof fetchAssets === 'function') await fetchAssets();
+      notify('Booking cancelled and moved to Cancelled section.', '📋');
+    }
+    saveData(); renderBookings(); renderCalendar(); showConfirmation(b);
+  } catch (e) {
+    notify('Could not reach the server.', '❌');
+  }
+}
 
 async function deleteBooking(idx) {
   if (!await confirmAction('Delete this booking?', {

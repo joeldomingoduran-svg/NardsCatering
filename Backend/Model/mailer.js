@@ -33,14 +33,15 @@ exports.sendBookingFollowUpEmail = async (to, details) => {
   const payLine = details.paymentOption
     ? `${details.paymentOption === 'down' ? '20% Down Payment' : 'Full Payment'}${details.amountDue != null ? ` (₱${Number(details.amountDue).toLocaleString('en-PH')})` : ''}`
     : 'To be coordinated';
+  const ORIGIN_ADDRESS = '09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal';
   const transportAmt = Number(details.transportFee || 0);
   const distKm = Number(details.distanceKm || 0);
-  const excessBlocks = distKm > 20 ? Math.ceil((distKm - 20) / 10) : 0;
+  const excessKm = Math.max(0, Math.round((distKm - 20) * 10) / 10);
   const transportLine = transportAmt > 0
-    ? `₱${transportAmt.toLocaleString('en-PH')} (${excessBlocks > 0 ? `${distKm} km from Cainta, Rizal — ₱500 within 20 km + ${excessBlocks}×10km tier (₱250/tier)` : `${distKm ? distKm + ' km from Cainta, Rizal — ' : ''}within 20 km base`})`
-    : '₱500 (Cainta, Rizal within 20 km base)';
+    ? `₱${transportAmt.toLocaleString('en-PH')} (${excessKm > 0 ? `${distKm} km from Brgy. San Juan, Cainta — ₱500 within 20 km + ${excessKm} excess km × ₱25/km van gas & dispatch` : `${distKm ? distKm + ' km from Brgy. San Juan, Cainta — ' : ''}within 20 km base`})`
+    : '₱500 (within 20 km base from Brgy. San Juan, Cainta, Rizal)';
   const gmapsUrl = details.address
-    ? `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent('Nards Catering, Cainta, Rizal, Philippines')}&destination=${encodeURIComponent(details.address)}&travelmode=driving`
+    ? `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(ORIGIN_ADDRESS)}&destination=${encodeURIComponent(details.address)}&travelmode=driving`
     : '';
   const menuLine = details.menuSummary || 'As selected on booking form';
   const textBody = [

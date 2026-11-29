@@ -13,8 +13,7 @@ const MAX_EVENTS_PER_DAY = 2;
 const ADDITIONAL_GUEST_RATE = 350;
 const CAINTA_BASE_TRANSPORT_FEE = 500;
 const CAINTA_FREE_DISTANCE_KM = 20;
-const TRANSPORT_EXCESS_BLOCK_KM = 10;
-const TRANSPORT_EXCESS_BLOCK_FEE = 250;
+const TRANSPORT_EXCESS_KM_RATE = 25;
 
 function resolveTransportMeta(address, rawDistanceKm, enforceFloor = true) {
   const hasExplicit = rawDistanceKm !== undefined && rawDistanceKm !== null && String(rawDistanceKm).trim() !== '';
@@ -25,9 +24,8 @@ function resolveTransportMeta(address, rawDistanceKm, enforceFloor = true) {
     const num = Number(rawDistanceKm);
     const km = Number.isFinite(num) && num >= 0 ? Math.round(num * 10) / 10 : 0;
     const excessKm = Math.max(0, Math.round((km - CAINTA_FREE_DISTANCE_KM) * 10) / 10);
-    const excessBlocks = excessKm > 0 ? Math.ceil(excessKm / TRANSPORT_EXCESS_BLOCK_KM) : 0;
-    const excessFee = excessBlocks * TRANSPORT_EXCESS_BLOCK_FEE;
-    return { distanceKm: km, excessKm, excessBlocks, excessFee, transportFee: CAINTA_BASE_TRANSPORT_FEE + excessFee };
+    const excessFee = Math.round(excessKm * TRANSPORT_EXCESS_KM_RATE);
+    return { distanceKm: km, excessKm, excessFee, transportFee: CAINTA_BASE_TRANSPORT_FEE + excessFee };
   }
   return null;
 }
@@ -179,7 +177,12 @@ exports.validateAddress = async (req, res) => {
   const check = validatePhilippineAddress(req.body?.address);
   if (!check || !check.valid) return res.json(check);
   const feeMeta = typeof resolveAddressWithMaps === 'function'
-    ? await resolveAddressWithMaps(req.body?.address, req.body?.distanceKm, { enforceFloor: true })
+    ? await resolveAddressWithMaps(req.body?.address, req.body?.distanceKm, {
+        enforceFloor: true,
+        lat: req.body?.venueLat,
+        lng: req.body?.venueLng,
+        preferPinCoords: true
+      })
     : resolveTransportMeta(req.body?.address, req.body?.distanceKm, true);
   res.json(feeMeta ? { ...check, ...feeMeta } : check);
 };
@@ -419,7 +422,12 @@ exports.createBooking = async (req, res) => {
       } catch (e) {}
 
       const transportMeta = typeof resolveAddressWithMaps === 'function'
-        ? await resolveAddressWithMaps(address, distanceKm, { enforceFloor: !req.internalBooking })
+        ? await resolveAddressWithMaps(address, distanceKm, {
+            enforceFloor: !req.internalBooking,
+            lat: req.body?.venueLat,
+            lng: req.body?.venueLng,
+            preferPinCoords: true
+          })
         : resolveTransportMeta(address, distanceKm, !req.internalBooking);
       const transportFee = transportMeta ? transportMeta.transportFee : 0;
       const basePax = Number(pkgRows[0].max_guests) || Number(pkgRows[0].min_guests) || 0;

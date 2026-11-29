@@ -13,14 +13,20 @@ const FAKE_WORDS = new Set('test testing sample lorem ipsum dolor abc abcd xyz q
 
 const ABBREVIATIONS = [[/\bsta\b/g, 'santa'], [/\bsto\b/g, 'santo'], [/\bgen\b/g, 'general'], [/\bbrgy\b/g, 'barangay']];
 
-// Road-distance estimates (in km) from Nard's Catering base location (Cainta, Rizal).
-// Base transport fee: ₱500 within 20 km; +₱250 per 10 km tier exceeding 20 km.
+// Road-distance estimates (in km) from Nard's Catering base location:
+// 09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal.
+// Van transport pricing (nationwide, based on PH fuel benchmark ~₱65/L @ 9 km/L round-trip):
+// - Within 20 km base: ₱500 flat (covers local dispatch & round-trip van fuel)
+// - Exceeding 20 km nationwide: ₱25 / excess km (₱15 round-trip gas + ₱10 van/driver/toll logistics)
 const CAINTA_BASE_FEE = 500;
 const CAINTA_FREE_KM = 20;
-const EXCESS_BLOCK_KM = 10;
-const EXCESS_BLOCK_FEE = 250;
-const CAINTA_ORIGIN_LABEL = 'Nards Catering, Cainta, Rizal, Philippines';
-const CAINTA_COORDS = { lat: 14.5778, lon: 121.1220 };
+const VAN_FUEL_PRICE_PHP_L = 65;
+const VAN_KM_PER_LITER = 9;
+const VAN_FUEL_PER_EXCESS_KM = 15;
+const VAN_LOGISTICS_PER_EXCESS_KM = 10;
+const EXCESS_KM_RATE = VAN_FUEL_PER_EXCESS_KM + VAN_LOGISTICS_PER_EXCESS_KM;
+const CAINTA_ORIGIN_LABEL = '09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal';
+const CAINTA_COORDS = { lat: 14.5762, lon: 121.1165 };
 
 const BROAD_PLACES = new Set(
   'abra|agusan del norte|agusan del sur|aklan|albay|antique|apayao|aurora|basilan|bataan|batanes|batangas|benguet|biliran|bohol|bukidnon|bulacan|cagayan|camarines norte|camarines sur|camiguin|capiz|catanduanes|cavite|cebu|cotabato|davao de oro|davao del norte|davao del sur|davao occidental|davao oriental|dinagat islands|eastern samar|guimaras|ifugao|ilocos norte|ilocos sur|iloilo|isabela|kalinga|la union|laguna|lanao del norte|lanao del sur|leyte|maguindanao|marinduque|masbate|misamis occidental|misamis oriental|mountain province|negros occidental|negros oriental|northern samar|nueva ecija|nueva vizcaya|occidental mindoro|oriental mindoro|palawan|pampanga|pangasinan|quezon|quirino|rizal|romblon|samar|sarangani|siquijor|sorsogon|south cotabato|southern leyte|sultan kudarat|sulu|surigao del norte|surigao del sur|tarlac|tawi-tawi|zambales|zamboanga del norte|zamboanga del sur|zamboanga sibugay|metro manila|ncr|national capital region|calabarzon|mimaropa|bicol|ilocos region|cagayan valley|central luzon|western visayas|central visayas|eastern visayas|soccsksargen|caraga|barmm|davao region|northern mindanao'.split('|')
@@ -55,38 +61,54 @@ const PLACE_DISTANCES_KM = {
   benguet: 265, 'la union': 275, aurora: 245, calabarzon: 50, 'central luzon': 110
 };
 
+function isPhilippineCoord(lat, lng) {
+  const la = Number(lat);
+  const lo = Number(lng);
+  return Number.isFinite(la) && Number.isFinite(lo) && la >= 4.2 && la <= 21.6 && lo >= 116.2 && lo <= 127.4;
+}
+
 function computeTransportFee(distanceKm) {
   const numeric = Number(distanceKm);
   const km = Number.isFinite(numeric) && numeric >= 0 ? Math.round(numeric * 10) / 10 : 0;
   const excessKm = Math.max(0, Math.round((km - CAINTA_FREE_KM) * 10) / 10);
-  const excessBlocks = excessKm > 0 ? Math.ceil(excessKm / EXCESS_BLOCK_KM) : 0;
-  const excessFee = excessBlocks * EXCESS_BLOCK_FEE;
+  const gasEstimateFee = Math.round(excessKm * VAN_FUEL_PER_EXCESS_KM);
+  const vanLogisticsFee = Math.round(excessKm * VAN_LOGISTICS_PER_EXCESS_KM);
+  const excessFee = Math.round(excessKm * EXCESS_KM_RATE);
+  const roundTripKm = Math.round(km * 2 * 10) / 10;
+  const roundTripFuelEstimate = Math.round((roundTripKm / VAN_KM_PER_LITER) * VAN_FUEL_PRICE_PHP_L);
   return {
     distanceKm: km,
+    roundTripKm,
     freeKm: CAINTA_FREE_KM,
     excessKm,
-    excessBlocks,
     baseFee: CAINTA_BASE_FEE,
-    excessBlockKm: EXCESS_BLOCK_KM,
-    excessBlockFee: EXCESS_BLOCK_FEE,
+    excessKmRate: EXCESS_KM_RATE,
+    fuelBenchmarkPhpPerL: VAN_FUEL_PRICE_PHP_L,
+    roundTripFuelEstimate,
+    gasEstimateFee,
+    vanLogisticsFee,
     excessFee,
     transportFee: CAINTA_BASE_FEE + excessFee
   };
 }
 
-function buildGoogleMapsLinks(address) {
+function buildGoogleMapsLinks(address, lat, lng) {
   const raw = String(address || '').trim();
-  if (!raw) {
+  const hasCoords = isPhilippineCoord(lat, lng);
+  const destParam = hasCoords ? `${Number(lat).toFixed(6)},${Number(lng).toFixed(6)}` : raw;
+  if (!destParam) {
     return {
       baseLocation: CAINTA_ORIGIN_LABEL,
+      baseCoords: CAINTA_COORDS,
       googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(CAINTA_ORIGIN_LABEL),
       googleMapsPinUrl: 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(CAINTA_ORIGIN_LABEL)
     };
   }
   return {
     baseLocation: CAINTA_ORIGIN_LABEL,
-    googleMapsUrl: `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(CAINTA_ORIGIN_LABEL)}&destination=${encodeURIComponent(raw)}&travelmode=driving`,
-    googleMapsPinUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(raw)}`
+    baseCoords: CAINTA_COORDS,
+    googleMapsUrl: `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(CAINTA_ORIGIN_LABEL)}&destination=${encodeURIComponent(destParam)}&travelmode=driving`,
+    googleMapsPinUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(destParam)}`
   };
 }
 
@@ -100,11 +122,49 @@ function haversineRoadKm(lat1, lon1, lat2, lon2) {
   return Math.round(straightKm * 1.28 * 10) / 10;
 }
 
+async function osrmRoadKm(fromLat, fromLon, toLat, toLon) {
+  if (typeof fetch === 'function' && typeof AbortController === 'function') {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2200);
+      const url = `https://router.project-osrm.org/route/v1/driving/${fromLon},${fromLat};${toLon},${toLat}?overview=false`;
+      const res = await fetch(url, { signal: controller.signal, headers: { 'User-Agent': 'NardsCateringBookingSystem/1.0' } });
+      clearTimeout(timer);
+      if (res && res.ok) {
+        const out = await res.json().catch(() => null);
+        const meters = out?.routes?.[0]?.distance;
+        if (Number.isFinite(meters) && meters >= 0) {
+          return { km: Math.round((meters / 1000) * 10) / 10, source: 'map-driving-route' };
+        }
+      }
+    } catch (e) {}
+  }
+  return { km: haversineRoadKm(fromLat, fromLon, toLat, toLon), source: 'map-pin-distance' };
+}
+
 async function resolveAddressWithMaps(address, distanceKmOverride, options = {}) {
   const raw = String(address || '').trim();
   const baseCalc = calculateTransportFeeFromAddress(raw, distanceKmOverride, options);
-  const links = buildGoogleMapsLinks(raw);
+  const pinLat = options && isPhilippineCoord(options.lat, options.lng) ? Number(options.lat) : null;
+  const pinLng = options && isPhilippineCoord(options.lat, options.lng) ? Number(options.lng) : null;
+  const links = buildGoogleMapsLinks(raw, pinLat, pinLng);
   const hasExplicitOverride = distanceKmOverride !== undefined && distanceKmOverride !== null && String(distanceKmOverride).trim() !== '' && Number.isFinite(Number(distanceKmOverride));
+
+  if (pinLat !== null && pinLng !== null) {
+    const routed = await osrmRoadKm(CAINTA_COORDS.lat, CAINTA_COORDS.lon, pinLat, pinLng);
+    const effectiveKm = hasExplicitOverride && options.enforceFloor
+      ? Math.max(routed.km, Number(distanceKmOverride))
+      : (hasExplicitOverride && !options.preferPinCoords ? Number(distanceKmOverride) : routed.km);
+    return {
+      ...computeTransportFee(effectiveKm),
+      estimatedDistanceKm: routed.km,
+      ...links,
+      lat: pinLat,
+      lon: pinLng,
+      distanceSource: routed.source
+    };
+  }
+
   if (hasExplicitOverride || !raw || typeof fetch !== 'function' || typeof AbortController !== 'function') {
     return { ...baseCalc, ...links, distanceSource: 'address-lookup' };
   }
@@ -120,15 +180,17 @@ async function resolveAddressWithMaps(address, distanceKmOverride, options = {})
     if (res && res.ok) {
       const hits = await res.json().catch(() => []);
       if (Array.isArray(hits) && hits[0] && hits[0].lat != null && hits[0].lon != null) {
-        const roadKm = haversineRoadKm(CAINTA_COORDS.lat, CAINTA_COORDS.lon, Number(hits[0].lat), Number(hits[0].lon));
-        if (Number.isFinite(roadKm) && roadKm >= 0) {
+        const hitLat = Number(hits[0].lat);
+        const hitLon = Number(hits[0].lon);
+        const routed = await osrmRoadKm(CAINTA_COORDS.lat, CAINTA_COORDS.lon, hitLat, hitLon);
+        if (Number.isFinite(routed.km) && routed.km >= 0) {
           return {
-            ...computeTransportFee(roadKm),
-            estimatedDistanceKm: roadKm,
-            ...links,
-            lat: Number(hits[0].lat),
-            lon: Number(hits[0].lon),
-            distanceSource: 'geocoded-route'
+            ...computeTransportFee(routed.km),
+            estimatedDistanceKm: routed.km,
+            ...buildGoogleMapsLinks(raw, hitLat, hitLon),
+            lat: hitLat,
+            lon: hitLon,
+            distanceSource: routed.source
           };
         }
       }
@@ -142,8 +204,11 @@ function estimateDistanceFromCainta(address) {
   if (!raw) return 0;
   const segments = raw.split(',').map(normalize).filter(Boolean);
   const placeSegments = segments.length >= 2 ? segments.slice(1) : segments;
+  const nonBarangaySegments = placeSegments.filter((s) => !/^barangay\b|^brgy\b/.test(s));
+  const citySegments = nonBarangaySegments.length ? nonBarangaySegments : placeSegments;
+  const matchedInCity = PLACES.filter((p) => citySegments.some((s) => hasPhrase(s, p)));
   const matchedInPlace = PLACES.filter((p) => placeSegments.some((s) => hasPhrase(s, p)));
-  const matched = matchedInPlace.length ? matchedInPlace : PLACES.filter((p) => hasPhrase(normalize(raw), p));
+  const matched = matchedInCity.length ? matchedInCity : (matchedInPlace.length ? matchedInPlace : PLACES.filter((p) => hasPhrase(normalize(raw), p)));
   if (!matched.length) return 0;
   const specific = matched.filter((p) => !BROAD_PLACES.has(p));
   const target = (specific.length ? specific : matched).find((p) => PLACE_DISTANCES_KM[p] !== undefined);
@@ -223,6 +288,9 @@ function validatePhilippineAddress(value) {
 }
 
 module.exports = {
+  CAINTA_ORIGIN_LABEL,
+  CAINTA_COORDS,
+  isPhilippineCoord,
   validatePhilippineAddress,
   computeTransportFee,
   estimateDistanceFromCainta,

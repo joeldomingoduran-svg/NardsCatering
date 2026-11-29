@@ -208,9 +208,8 @@
   /* --------------------------------------------------------------- Pricing */
   function computeTransportFee(kmRaw) {
     var km = Math.max(0, Number(kmRaw) || 0);
-    var excessKm = Math.max(0, km - 20);
-    var excessBlocks = excessKm > 0 ? Math.ceil(excessKm / 10) : 0;
-    return 500 + (excessBlocks * 250);
+    var excessKm = Math.max(0, Math.round((km - 20) * 10) / 10);
+    return 500 + Math.round(excessKm * 25);
   }
 
   function updateVenueMapLink(addr, out) {
@@ -231,7 +230,7 @@
       return;
     }
     var gUrl = (out && out.googleMapsUrl) ||
-      ('https://www.google.com/maps/dir/?api=1&origin=' + encodeURIComponent('Nards Catering, Cainta, Rizal, Philippines') + '&destination=' + encodeURIComponent(trimmed) + '&travelmode=driving');
+      ('https://www.google.com/maps/dir/?api=1&origin=' + encodeURIComponent('09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal') + '&destination=' + encodeURIComponent(trimmed) + '&travelmode=driving');
     var distNote = out && typeof out.distanceKm === 'number' ? ' (' + out.distanceKm + ' km from Cainta)' : '';
     badge.style.display = 'block';
     badge.innerHTML = '<a href="' + String(gUrl).replace(/"/g, '&quot;') + '" target="_blank" rel="noopener noreferrer" style="color:#92400e;font-weight:600;text-decoration:underline">&#128205; Open Route in Google Maps' + distNote + ' &#8599;</a>';

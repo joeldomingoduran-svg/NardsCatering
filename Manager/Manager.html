@@ -502,8 +502,8 @@
       <div class="form-group"><label>Package Price (₱)</label><input id="bk-pkgprice" type="number" readonly placeholder="Auto-filled from package"></div>
       <div class="form-group"><label>Additional Request</label><input id="bk-addreq" type="text" maxlength="500" placeholder="e.g. Extra dessert station"></div>
       <div class="form-group"><label>Additional Cost (₱)</label><input id="bk-addcost" type="number" min="0" placeholder="0"></div>
-      <div class="form-group"><label>Distance from Cainta (km)</label><input id="bk-distance" type="number" min="0" step="0.5" placeholder="0 (20 km base)"></div>
-      <div class="form-group"><label>Transport Fee (&#8369;) <small>(&#8369;500 within 20km + &#8369;250/10km tier)</small></label><input id="bk-transportfee" type="number" readonly value="500"></div>
+      <div class="form-group"><label>Distance from Base (km)</label><input id="bk-distance" type="number" min="0" step="0.5" placeholder="0 (20 km base)"></div>
+      <div class="form-group"><label>Transport Fee (&#8369;) <small>(&#8369;500 within 20km + &#8369;25/km van gas &amp; dispatch)</small></label><input id="bk-transportfee" type="number" readonly value="500"></div>
       <div class="form-group"><label>Total Amount (₱) *</label><input id="bk-amount" type="number" min="0" readonly placeholder="Auto-computed"></div>
       <div class="form-group"><label>Down Payment (₱) <small>(20%)</small></label><input id="bk-dp" type="number" min="0" readonly placeholder="Auto-computed"></div>
       <div class="form-group full"><label>Special Notes</label><textarea id="bk-notes" placeholder="Dietary restrictions, special requests, etc."></textarea></div>
@@ -1929,6 +1929,7 @@ async function resolveRequest(id, decision) {
     if (decision === 'approved' && b.requestType === 'cancel') {
       await syncInventoryFromAPI();
       await fetchAssets();
+      notify('Booking cancelled and moved to Cancelled section.', '📋');
     }
     saveData(); renderBookings(); showConfirmation(b);
     if (decision === 'approved' && b.requestType === 'cancel' && (b.paid || b.paymentProof || b.paymentOption) && window.openRefundReceiptModal) {
@@ -1965,16 +1966,18 @@ function setBookingStatusFilter(filter) {
 
 function renderBookings() {
   const search = (document.getElementById('booking-search')?.value || '').toLowerCase();
-  const base = data.bookings.filter(b =>
-    Boolean(b.archived) === bookingArchiveView
-    && (bookingArchiveView || b.status !== 'Completed')
+  const activeBase = data.bookings.filter(b =>
+    !Boolean(b.archived) && b.status !== 'Completed' && b.status !== 'Cancelled'
   );
+  const cancelledAll = data.bookings.filter(b => b.status === 'Cancelled');
+  const archivedBase = data.bookings.filter(b => Boolean(b.archived) && b.status !== 'Cancelled');
+
   const counts = {
-    all: base.length,
-    pending: base.filter(b => b.status === 'Pending').length,
-    confirmed: base.filter(b => b.status === 'Confirmed').length,
-    cancelled: base.filter(b => b.status === 'Cancelled').length,
-    requests: base.filter(b => b.requestType && !b.requestHandled).length
+    all: activeBase.length,
+    pending: activeBase.filter(b => b.status === 'Pending').length,
+    confirmed: activeBase.filter(b => b.status === 'Confirmed').length,
+    cancelled: cancelledAll.length,
+    requests: activeBase.filter(b => b.requestType && !b.requestHandled).length
   };
   document.querySelectorAll('#booking-status-pills .bk-pill').forEach(btn => {
     const key = btn.dataset.filter;
@@ -1983,11 +1986,13 @@ function renderBookings() {
     btn.classList.toggle('active', key === bookingStatusFilter);
   });
 
-  const items = base.filter(b => {
+  const source = bookingArchiveView
+    ? archivedBase
+    : (bookingStatusFilter === 'cancelled' ? cancelledAll : activeBase);
+  const items = source.filter(b => {
     if (!bookingArchiveView) {
       if (bookingStatusFilter === 'pending' && b.status !== 'Pending') return false;
       if (bookingStatusFilter === 'confirmed' && b.status !== 'Confirmed') return false;
-      if (bookingStatusFilter === 'cancelled' && b.status !== 'Cancelled') return false;
       if (bookingStatusFilter === 'requests' && !(b.requestType && !b.requestHandled)) return false;
     }
     return !search
@@ -2487,7 +2492,7 @@ function showConfirmation(booking) {
       <div class="confirm-field"><label>Email</label><p>${auditEscape(booking.email || '—')}</p></div>
       <div class="confirm-field"><label>Event Type</label><p>${auditEscape(booking.event)}</p></div>
       <div class="confirm-field"><label>Date & Time</label><p>${auditEscape(fmtDate(booking.date))} ${booking.time ? 'at ' + auditEscape(booking.time) : ''}</p></div>
-      <div class="confirm-field"><label>Venue</label><p>${auditEscape(booking.venue || 'TBD')}${booking.venue ? ` <a href="https://www.google.com/maps/dir/?api=1&origin=Nards+Catering%2C+Cainta%2C+Rizal%2C+Philippines&destination=${encodeURIComponent(booking.venue)}&travelmode=driving" target="_blank" rel="noopener" style="color:var(--gold);font-size:12px;margin-left:6px;text-decoration:underline">Google Maps &#8599;</a>` : ''}</p></div>
+      <div class="confirm-field"><label>Venue</label><p>${auditEscape(booking.venue || 'TBD')}${booking.venue ? ` <a href="https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent('09 Track n Field, New St. Francis Village, Brgy. San Juan, Cainta, Rizal')}&destination=${encodeURIComponent(booking.venue)}&travelmode=driving" target="_blank" rel="noopener" style="color:var(--gold);font-size:12px;margin-left:6px;text-decoration:underline">Google Maps &#8599;</a>` : ''}</p></div>
       <div class="confirm-field"><label>No. of Guests</label><p>${auditEscape(booking.guests)} pax</p></div>
       <div class="confirm-field"><label>Package</label><p>${auditEscape(booking.package || 'TBD')}</p></div>
       <div class="confirm-field"><label>Down Payment (20%)</label><p>${fmtMoney(dp)}</p></div>
@@ -2495,7 +2500,7 @@ function showConfirmation(booking) {
       ${booking.gcashRef ? `<div class="confirm-field"><label>GCash Reference</label><p>${auditEscape(booking.gcashRef)}</p></div>` : ''}
       ${booking.addReq ? `<div class="confirm-field" style="grid-column:1/-1"><label>Additional Request</label><p>${auditEscape(booking.addReq)}</p></div>` : ''}
       ${booking.addCost ? `<div class="confirm-field"><label>Additional Cost</label><p>${fmtMoney(booking.addCost)}</p></div>` : ''}
-      ${booking.transportFee > 0 ? `<div class="confirm-field"><label>Transport Fee</label><p>${fmtMoney(booking.transportFee)}${booking.distanceKm > 0 ? ` (${auditEscape(booking.distanceKm)} km from Cainta)` : ' (Cainta 20 km base)'}</p></div>` : ''}
+      ${booking.transportFee > 0 ? `<div class="confirm-field"><label>Transport Fee</label><p>${fmtMoney(booking.transportFee)}${booking.distanceKm > 0 ? ` (${auditEscape(booking.distanceKm)} km from San Juan, Cainta)` : ' (20 km base)'}</p></div>` : ''}
       ${booking.damageFee > 0 ? `<div class="confirm-field"><label>Damage / Conflict Fee</label><p>${fmtMoney(booking.damageFee)} (${booking.damageFeePaid ? 'Paid & Included in Sales' : 'Unpaid'})</p></div>` : ''}
       ${booking.damageConflictNotes ? `<div class="confirm-field" style="grid-column:1/-1"><label>Completion Conflict / Asset Return Notes</label><p>${auditEscape(booking.damageConflictNotes)}</p></div>` : ''}
       ${booking.requestType ? `<div class="confirm-field" style="grid-column:1/-1"><label>${booking.requestType === 'cancel' ? 'Customer Cancellation Request' : 'Customer Reschedule Request'} ${booking.requestHandled ? '(' + (booking.requestDecision || 'handled') + ')' : '(pending)'}</label><p>${booking.requestNewDate ? 'Preferred new date &amp; time: ' + auditEscape(fmtDate(booking.requestNewDate)) + (booking.requestNewTime ? ' at ' + auditEscape(fmtTime(booking.requestNewTime)) : '') + '<br>' : ''}${auditEscape(booking.requestReason)}</p>${booking.requestResponse ? '<p><em>Your reply: ' + auditEscape(booking.requestResponse) + '</em></p>' : ''}${booking.requestHandled || !String(booking.id).startsWith('DB-') || (window.NardsUI && !window.NardsUI.can('bookings.manage')) ? '' : `<div style="display:flex;gap:6px;margin-top:8px"><button class="btn btn-success btn-sm" onclick="resolveRequest('${booking.id}', 'approved')">${booking.requestType === 'cancel' ? 'Approve cancellation' : 'Approve'}</button>${booking.requestType === 'cancel' ? '' : `<button class="btn btn-danger btn-sm" onclick="resolveRequest('${booking.id}', 'declined')">Decline</button>`}</div><small style="color:var(--text-muted)">The customer is notified of your decision.</small>`}</div>` : ''}
