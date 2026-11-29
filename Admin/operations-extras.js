@@ -111,7 +111,21 @@
       ? window.packagesList.find(function (p) { return p.name === booking.package; })
       : null;
     const pkgDefaults = new Map();
-    if (pkgMatch && Array.isArray(pkgMatch.assets)) {
+    if (String(booking.id || '').startsWith('DB-')) {
+      try {
+        const dbId = String(booking.id).replace(/^DB-/, '');
+        const bRes = await fetch(apiBase() + '/bookings/' + encodeURIComponent(dbId) + '/assets', { cache: 'no-store' });
+        if (bRes.ok) {
+          const bPayload = await bRes.json().catch(function () { return {}; });
+          if (Array.isArray(bPayload.assets) && bPayload.assets.length) {
+            bPayload.assets.forEach(function (ba) {
+              pkgDefaults.set(Number(ba.asset_id), Math.max(0, Math.trunc(Number(ba.qty_required) || 0)));
+            });
+          }
+        }
+      } catch (e) {}
+    }
+    if (!pkgDefaults.size && pkgMatch && Array.isArray(pkgMatch.assets)) {
       pkgMatch.assets.forEach(function (pa) {
         pkgDefaults.set(Number(pa.asset_id), Math.max(0, Math.trunc(Number(pa.qty_required) || 0)));
       });

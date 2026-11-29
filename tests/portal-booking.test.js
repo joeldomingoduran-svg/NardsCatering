@@ -1028,5 +1028,33 @@ test('unavailable dish/dessert ingredients disable specific menu options while k
   assert.equal(adminHtml.includes("adminHandleBookingDecision('${auditEscape(b.id)}', 'completed')"), false);
   assert.equal(adminHtml.includes("addAct('Mark Completed'"), false);
   assert.match(adminHtml, /Why is this booking declined\?/);
-  assert.match(adminHtml, /Accept & Confirm Booking/);
+  assert.match(adminHtml, /Accept & Confirm Booking\?/);
+  assert.match(adminHtml, /Deployed Staff \(\$\{booking\.assignedEmployees\.length\}\)/);
+  assert.equal(adminHtml.includes('promptConfirmDeploymentAssets'), false);
+
+  // 4. Manager HTML supports Deploy Staff & Deploy Assets, and backend blocks Admin on setBookingAssets
+  const managerHtml = read('Manager/Manager.html');
+  assert.match(managerHtml, /Deploy Assets/);
+  assert.match(managerHtml, /async function managerDeployAssets/);
+
+  const bookingsCtrl = { exports: {} };
+  vm.runInNewContext(read('Backend/Controller/bookingsController.js'), {
+    module: bookingsCtrl,
+    exports: bookingsCtrl.exports,
+    process: { env: {} },
+    Date,
+    console,
+    require(name) {
+      if (name === '../Model/db') return { query: async () => [[]], getConnection: async () => ({ query: async () => [[]], beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {} }) };
+      if (name === '../Model/audit') return { writeAudit: async () => {} };
+      if (name === '../Model/validators') return { isRealName: () => true, isValidEmail: () => true, isWithinBusinessHours: () => true };
+      if (name === '../Model/notifications') return { notify: async () => {} };
+      if (name === '../Model/address') return { validatePhilippineAddress: () => ({ valid: true }) };
+      if (name === 'stripe') return () => ({});
+      throw new Error(`Unexpected dependency ${name}`);
+    }
+  });
+  const setRes = { statusCode: 200, payload: null, status(c) { this.statusCode = c; return this; }, json(b) { this.payload = b; return this; } };
+  await bookingsCtrl.exports.setBookingAssets({ user: { role: 'admin', username: 'Admin' }, params: { id: 1 }, body: { deployedAssets: [] } }, setRes);
+  assert.equal(setRes.statusCode, 403);
 });

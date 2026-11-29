@@ -2551,14 +2551,18 @@ function showConfirmation(booking, options) {
     actions.appendChild(button);
   };
   const idx = data.bookings.findIndex(item => item.id === booking.id);
-  if (idx >= 0 && String(booking.id).startsWith('DB-') && ((Array.isArray(booking.assignedEmployees) && booking.assignedEmployees.length) || ['Confirmed', 'Completed'].includes(booking.status))) {
-    addAction('View Assigned Employees', 'btn btn-outline', () => openAssignedEmployeesModal(idx));
+  if (idx >= 0 && String(booking.id).startsWith('DB-') && ['Pending', 'Confirmed', 'Completed'].includes(booking.status)) {
+    const hasStaff = Array.isArray(booking.assignedEmployees) && booking.assignedEmployees.length;
+    addAction(hasStaff ? 'Deploy / Edit Staff' : 'Deploy Staff', 'btn btn-outline', () => openAssignedEmployeesModal(idx));
   }
   const canManage = !window.NardsUI || window.NardsUI.can('bookings.manage');
   if (canManage) {
     if (booking.archived) {
       addAction('Delete', 'btn btn-danger', () => deleteBooking(idx));
     } else {
+      if (idx >= 0 && String(booking.id).startsWith('DB-') && ['pending', 'confirmed'].includes(status)) {
+        addAction('Deploy Assets', 'btn btn-outline', () => managerDeployAssets(idx));
+      }
       if (idx >= 0 && !(options && options.hideEdit)) addAction('Edit Booking', 'btn btn-outline', () => {
         closeModal('confirm-modal');
         openBookingModal(idx);
@@ -2722,6 +2726,32 @@ async function finalizeBookingStatus(bookingId, nextStatus) {
 
   const cancellationReason = isCancellation ? String(result.value || '').trim() : '';
   await applyBookingStatusChange(booking, nextStatus, cancellationReason, null);
+}
+
+async function managerDeployAssets(idx) {
+  const booking = data.bookings[idx];
+  if (!booking || !String(booking.id || '').startsWith('DB-') || typeof window.promptConfirmDeploymentAssets !== 'function') return;
+  const dep = await window.promptConfirmDeploymentAssets(booking);
+  if (!dep || dep.cancelled) return;
+  const dbId = String(booking.id).replace(/^DB-/, '');
+  try {
+    const res = await fetch(`${API}/bookings/${encodeURIComponent(dbId)}/assets`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deployedAssets: dep.deployedAssets || [] })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) { notify(out.error || 'Could not update deployed assets.', '❌'); return; }
+    booking.deployedAssets = Array.isArray(out.assets) ? out.assets : [];
+    saveData();
+    await fetchAssets();
+    if (typeof renderAssets === 'function') renderAssets();
+    renderBookings();
+    showConfirmation(booking);
+    notify(out.message || 'Deployed assets updated by Manager.', '✅');
+  } catch (e) {
+    notify('Could not reach the server.', '❌');
+  }
 }
 
 

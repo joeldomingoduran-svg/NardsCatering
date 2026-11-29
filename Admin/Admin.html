@@ -1137,6 +1137,10 @@ async function syncFromAPI() {
         if (Number(existing.addGuestsCost) !== addGuestsCost) { existing.addGuestsCost = addGuestsCost; changed = true; }
         if (Number(existing.amount) !== total) { existing.amount = total; changed = true; }
         if (Number(existing.dp) !== Math.round(total * 0.2)) { existing.dp = Math.round(total * 0.2); changed = true; }
+        const freshTeam = Array.isArray(row.assignedEmployees) ? row.assignedEmployees : [];
+        if (JSON.stringify(existing.assignedEmployees || []) !== JSON.stringify(freshTeam)) {
+          existing.assignedEmployees = freshTeam; changed = true;
+        }
         const freshDep = Array.isArray(row.deployedAssets) ? row.deployedAssets : [];
         if (JSON.stringify(existing.deployedAssets || []) !== JSON.stringify(freshDep)) {
           existing.deployedAssets = freshDep; changed = true;
@@ -1168,6 +1172,7 @@ async function syncFromAPI() {
           status,
           cancellationReason: row.cancellationReason || '',
           notes:   row.notes || '',
+          assignedEmployees: Array.isArray(row.assignedEmployees) ? row.assignedEmployees : [],
           deployedAssets: Array.isArray(row.deployedAssets) ? row.deployedAssets : [],
           ...pay
         });
@@ -1759,11 +1764,6 @@ async function saveBooking() {
     if (!comp || comp.cancelled) return;
     completionPayload = comp;
     cancellationReason = '';
-  } else if (statusChanged && nextStatus === 'confirmed' && typeof window.promptConfirmDeploymentAssets === 'function') {
-    const dep = await window.promptConfirmDeploymentAssets(booking);
-    if (!dep || dep.cancelled) return;
-    deployedAssetsPayload = dep.deployedAssets || [];
-    cancellationReason = '';
   } else {
     cancellationReason = await confirmAdminBookingStatus(booking, previousBooking, statusChanged);
     if (cancellationReason === null) return;
@@ -2278,8 +2278,11 @@ function renderBookings() {
           <td>${payPill}</td>
           <td>${statusBadge(b.status)}${reqBadge}</td>
           <td><div class="bk-actions">
-            <button class="btn btn-outline btn-sm" onclick="showConfirmation(data.bookings[${realIdx}])">View</button>
-            ${b.status === 'Pending' ? `<button class="btn btn-success btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'confirmed')">Accept</button><button class="btn btn-danger btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'cancelled')">Decline</button>` : ''}
+            ${b.status === 'Pending'
+              ? `<button class="btn btn-success btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'confirmed')">Accept</button><button class="btn btn-danger btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'cancelled')">Decline</button>`
+              : b.status === 'Cancelled'
+                ? '<span class="badge badge-danger">Cancelled</span>'
+                : `<button class="btn btn-outline btn-sm" onclick="showConfirmation(data.bookings[${realIdx}])">View</button>`}
           </div></td>
         </tr>`;
       }).join('')
@@ -2547,6 +2550,8 @@ function showConfirmation(booking) {
       ${booking.transportFee > 0 ? `<div class="confirm-field"><label>Transport Fee</label><p>${fmtMoney(booking.transportFee)}${booking.distanceKm > 0 ? ` (${auditEscape(booking.distanceKm)} km from San Juan, Cainta)` : ' (20 km base)'}</p></div>` : ''}
       ${booking.damageFee > 0 ? `<div class="confirm-field"><label>Damage / Conflict Fee</label><p>${fmtMoney(booking.damageFee)} (${booking.damageFeePaid ? 'Paid & Included in Sales' : 'Unpaid'})</p></div>` : ''}
       ${booking.damageConflictNotes ? `<div class="confirm-field" style="grid-column:1/-1"><label>Completion Conflict / Asset Return Notes</label><p>${auditEscape(booking.damageConflictNotes)}</p></div>` : ''}
+      ${Array.isArray(booking.assignedEmployees) && booking.assignedEmployees.length ? `<div class="confirm-field" style="grid-column:1/-1"><label>Deployed Staff (${booking.assignedEmployees.length})</label><p>${booking.assignedEmployees.map(e => `${auditEscape(e.name)} (${auditEscape(e.job_role || 'Crew')})`).join(', ')}</p></div>` : ''}
+      ${booking.cancellationReason ? `<div class="confirm-field" style="grid-column:1/-1"><label>Decline / Cancellation Reason</label><p>${auditEscape(booking.cancellationReason)}</p></div>` : ''}
       ${booking.requestType ? `<div class="confirm-field" style="grid-column:1/-1"><label>${booking.requestType === 'cancel' ? 'Customer Cancellation Request' : 'Customer Reschedule Request'} ${booking.requestHandled ? '(' + (booking.requestDecision || 'handled') + ')' : '(pending)'}</label><p>${booking.requestNewDate ? 'Preferred new date &amp; time: ' + auditEscape(fmtDate(booking.requestNewDate)) + (booking.requestNewTime ? ' at ' + auditEscape(booking.requestNewTime) : '') + '<br>' : ''}${auditEscape(booking.requestReason || '')}</p>${booking.requestResponse ? '<p><em>Your reply: ' + auditEscape(booking.requestResponse) + '</em></p>' : ''}${booking.requestHandled || !String(booking.id).startsWith('DB-') ? '' : `<div style="display:flex;gap:6px;margin-top:8px"><button class="btn btn-success btn-sm" onclick="resolveRequest('${booking.id}', 'approved')">${booking.requestType === 'cancel' ? 'Approve cancellation' : 'Approve'}</button>${booking.requestType === 'cancel' ? '' : `<button class="btn btn-danger btn-sm" onclick="resolveRequest('${booking.id}', 'declined')">Decline</button>`}</div>`}</div>` : ''}
       ${booking.notes ? `<div class="confirm-field" style="grid-column:1/-1"><label>Special Notes</label><p>${auditEscape(booking.notes)}</p></div>` : ''}
     </div>
@@ -2593,21 +2598,24 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
   let cancellationReason = '';
 
   if (nextStatus === 'confirmed') {
-    if (typeof window.promptConfirmDeploymentAssets === 'function') {
-      const dep = await window.promptConfirmDeploymentAssets(booking);
-      if (!dep || dep.cancelled) return;
-      deployedAssetsPayload = dep.deployedAssets || [];
-    } else {
-      const ok = await confirmAction('Accept & Confirm this booking?', {
-        text: `${booking.client}'s ${booking.event} booking will be accepted and confirmed.`,
-        confirmButtonText: 'Accept & Confirm'
-      });
-      if (!ok) return;
-    }
+    const ok = await Swal.fire({
+      title: 'Accept & Confirm Booking?',
+      html: `<div style="text-align:left;font-size:13.5px;color:#444">
+        <p style="margin:0 0 8px">Are you sure you want to accept <strong>${auditEscape(booking.client)}</strong>'s booking for <strong>${auditEscape(booking.event)}</strong> on <strong>${auditEscape(fmtDate(booking.date))}</strong>?</p>
+        <p style="margin:0;color:#666;font-size:12.5px">Once accepted, staff and asset deployments prepared by the Manager will remain attached in Booking Details.</p>
+      </div>`,
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonText: 'Accept & Confirm',
+      cancelButtonText: 'Go Back',
+      confirmButtonColor: '#2d7a3a',
+      reverseButtons: true
+    });
+    if (!ok.isConfirmed) return;
   } else if (nextStatus === 'cancelled') {
     const res = await Swal.fire({
       title: 'Decline this booking?',
-      text: `${booking.client}'s ${booking.event} booking will be declined and moved to Cancelled.`,
+      text: `${booking.client}'s ${booking.event} booking will be declined and marked as Cancelled.`,
       icon: 'warning',
       input: 'textarea',
       inputLabel: 'Why is this booking declined? (required)',
@@ -2635,8 +2643,7 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           status: nextStatus,
-          cancellationReason,
-          ...(Array.isArray(deployedAssetsPayload) ? { deployedAssets: deployedAssetsPayload } : {})
+          cancellationReason
         })
       });
       const out = await res.json().catch(() => ({}));
@@ -2658,12 +2665,12 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
   if (typeof renderSalesAnalytics === 'function') renderSalesAnalytics();
   renderBookings();
   if (document.getElementById('view-calendar')?.classList.contains('active')) renderCalendar();
-  showConfirmation(booking);
-  if (nextStatus === 'confirmed' && Array.isArray(booking.deployedAssets) && booking.deployedAssets.length) {
-    const stockSummary = booking.deployedAssets.map(a => `${a.name}: ${a.current_stock} ${a.unit || 'pcs'} left`).join(', ');
-    notify(`Booking accepted & assets deployed. Remaining stocks: ${stockSummary}`, '✅');
+  if (nextStatus === 'confirmed') {
+    showConfirmation(booking);
+    notify('Booking accepted! All details are now available under View.', '✅');
   } else {
-    notify(`Booking ${label.toLowerCase()}.`, '✅');
+    closeModal('confirm-modal');
+    notify('Booking declined and marked as Cancelled.', '✅');
   }
 }
 

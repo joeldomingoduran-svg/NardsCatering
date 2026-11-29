@@ -905,6 +905,100 @@ exports.getBookingAssets = async (req, res) => {
   }
 };
 
+exports.setBookingAssets = async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    if (req.user?.role === 'admin') {
+      return res.status(403).json({ error: 'Only Managers can assign or deploy catering assets to bookings.' });
+    }
+    const deployedInput = Array.isArray(req.body?.deployedAssets) ? req.body.deployedAssets : [];
+    await conn.beginTransaction();
+    const [bRows] = await conn.query('SELECT id, status FROM Bookings WHERE id = ? FOR UPDATE', [req.params.id]);
+    if (!bRows.length) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Booking not found' });
+    }
+    const b = bRows[0];
+    const st = String(b.status || '').toLowerCase();
+    if (!['pending', 'confirmed'].includes(st)) {
+      await conn.rollback();
+      return res.status(400).json({ error: 'Assets can only be updated for Pending or Confirmed bookings.' });
+    }
+
+    const oldMap = new Map();
+    const [existingRows] = await conn.query(
+      'SELECT asset_id, asset_name, unit, qty_deployed FROM booking_deployed_assets WHERE booking_id = ?',
+      [b.id]
+    );
+    for (const row of existingRows || []) {
+      oldMap.set(Number(row.asset_id), Math.trunc(Number(row.qty_deployed) || 0));
+    }
+
+    const newMap = new Map();
+    for (const item of deployedInput) {
+      const aid = Number(item?.asset_id);
+      const qty = Math.max(0, Math.trunc(Number(item?.qty_deployed) || 0));
+      if (aid > 0 && qty > 0) newMap.set(aid, qty);
+    }
+
+    await conn.query('DELETE FROM booking_deployed_assets WHERE booking_id = ?', [b.id]);
+
+    const affectedIds = new Set([...oldMap.keys(), ...newMap.keys()]);
+    const savedAssets = [];
+    for (const aid of affectedIds) {
+      const prevDeployed = oldMap.get(aid) || 0;
+      const nextDeployed = newMap.get(aid) || 0;
+      const [aRows] = await conn.query('SELECT id, name, unit, quantity, COALESCE(retail_price, 0) AS retail_price FROM CateringAssets WHERE id = ? LIMIT 1', [aid]);
+      if (!aRows.length) continue;
+      const a = aRows[0];
+      let stockAfter = Math.trunc(Number(a.quantity) || 0);
+      if (st === 'confirmed' && prevDeployed !== nextDeployed) {
+        const diff = nextDeployed - prevDeployed; // positive = deploy more (deduct); negative = return unused (restore)
+        const nextStock = diff > 0 ? Math.max(0, stockAfter - Math.min(stockAfter, diff)) : (stockAfter + Math.abs(diff));
+        const delta = nextStock - stockAfter;
+        await conn.query('UPDATE CateringAssets SET quantity = ? WHERE id = ?', [nextStock, a.id]);
+        stockAfter = nextStock;
+        if (delta !== 0) {
+          await recordBookingStockMovement(conn, {
+            itemType: 'asset',
+            itemId: a.id,
+            itemName: a.name,
+            changeQty: delta,
+            previousQty: Math.trunc(Number(a.quantity) || 0),
+            newQty: nextStock,
+            reason: `Booking #${b.id} assets updated by Manager (${nextDeployed} ${a.unit || 'pcs'} deployed)`,
+            bookingId: b.id,
+            actor: req.user?.username || 'manager'
+          });
+        }
+      }
+      if (nextDeployed > 0) {
+        await conn.query(
+          `INSERT INTO booking_deployed_assets (booking_id, asset_id, asset_name, unit, qty_deployed, qty_returned, qty_damaged)
+           VALUES (?, ?, ?, ?, ?, 0, 0)`,
+          [b.id, a.id, a.name, a.unit || 'pcs', nextDeployed]
+        );
+        savedAssets.push({
+          asset_id: a.id,
+          name: a.name,
+          unit: a.unit || 'pcs',
+          qty_deployed: nextDeployed,
+          current_stock: stockAfter,
+          retail_price: Number(a.retail_price) || 0
+        });
+      }
+    }
+    await conn.commit();
+    await writeAudit(req.user, 'Updated booking deployed assets', 'bookings', b.id, `${savedAssets.length} asset(s) configured by Manager`);
+    res.json({ message: 'Booking deployed assets saved.', assets: savedAssets });
+  } catch (err) {
+    await conn.rollback();
+    res.status(500).json({ error: err.message });
+  } finally {
+    conn.release();
+  }
+};
+
 exports.updateBookingStatus = async (req, res) => {
   const conn = await pool.getConnection();
   try {
@@ -1024,8 +1118,50 @@ exports.updateBookingStatus = async (req, res) => {
           }
         }
       } else {
+        let stagedAssets = [];
+        try {
+          const [stagedRows] = await conn.query(
+            'SELECT asset_id, asset_name, unit, qty_deployed FROM booking_deployed_assets WHERE booking_id = ?',
+            [booking.id]
+          );
+          if (Array.isArray(stagedRows)) stagedAssets = stagedRows;
+        } catch (e) {}
+
         const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system');
         stockShortages = check.shortages || [];
+
+        for (const stAsset of stagedAssets) {
+          const aid = Number(stAsset.asset_id);
+          const deployQty = Math.max(0, Math.trunc(Number(stAsset.qty_deployed) || 0));
+          if (!aid || deployQty <= 0) continue;
+          const [aRows] = await conn.query('SELECT id, name, unit, quantity FROM CateringAssets WHERE id = ? LIMIT 1', [aid]);
+          if (!aRows.length) continue;
+          const assetRow = aRows[0];
+          const prev = Math.trunc(Number(assetRow.quantity) || 0);
+          const deduct = Math.min(prev, deployQty);
+          const newQty = Math.max(0, prev - deduct);
+          await conn.query('UPDATE CateringAssets SET quantity = ? WHERE id = ?', [newQty, assetRow.id]);
+          deployedAssetsSummary.push({
+            asset_id: assetRow.id,
+            name: assetRow.name,
+            unit: assetRow.unit || 'pcs',
+            qty_deployed: deployQty,
+            current_stock: newQty
+          });
+          if (deduct > 0) {
+            await recordBookingStockMovement(conn, {
+              itemType: 'asset',
+              itemId: assetRow.id,
+              itemName: assetRow.name,
+              changeQty: -deduct,
+              previousQty: prev,
+              newQty,
+              reason: `Booking #${booking.id} accepted (${deployQty} ${assetRow.unit || 'pcs'} deployed for event)`,
+              bookingId: booking.id,
+              actor: req.user?.username || 'system'
+            });
+          }
+        }
       }
     } else if (isConfirmedCancelled) {
       await adjustPackageStocks(conn, booking.package, +1, booking.id, req.user?.username || 'system');

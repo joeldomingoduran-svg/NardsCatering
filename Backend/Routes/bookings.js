@@ -21,6 +21,7 @@ router.post('/:id/refund-receipt', ...canManage, upload.receipt('refundReceipt')
 router.post('/:id/request', bookingsController.requestChange);
 router.patch('/:id/request/resolve', ...canManage, bookingsController.resolveRequest);
 router.get('/:id/assets', requireInternalUser, bookingsController.getBookingAssets);
+router.put('/:id/assets', ...canManage, bookingsController.setBookingAssets);
 router.get('/:id', bookingsController.getBookingById);
 router.patch('/:id/status', ...canManage, bookingsController.updateBookingStatus);
 router.patch('/:id/archive', ...canManage, bookingsController.archiveBooking);
