@@ -1247,6 +1247,14 @@ function paymentFieldsFromRow(row) {
     requestNewTime: row.requestNewTime ? String(row.requestNewTime).slice(0, 5) : '',
     requestDecision: row.requestDecision || '',
     requestResponse: row.requestResponse || '',
+    managerConfirmed: row.manager_confirmed !== undefined
+      ? Boolean(Number(row.manager_confirmed))
+      : ['confirmed', 'completed'].includes(String(row.status || '').toLowerCase()),
+    managerConfirmedBy: row.manager_confirmed_by || '',
+    managerConfirmedAt: row.manager_confirmed_at || '',
+    adminDecision: row.admin_decision ? String(row.admin_decision).toLowerCase() : 'pending',
+    adminDecisionBy: row.admin_decision_by || '',
+    adminDecisionAt: row.admin_decision_at || '',
     archived: Boolean(Number(row.is_archived))
   };
 }

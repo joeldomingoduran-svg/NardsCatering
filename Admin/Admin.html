@@ -1520,6 +1520,14 @@ function paymentFieldsFromRow(row) {
     pendingPayments: row.pendingPayments != null ? Number(row.pendingPayments) : 0,
     remainingBalance: row.remainingBalance != null ? Number(row.remainingBalance) : null,
     requestType: row.requestType || '',
+    managerConfirmed: row.manager_confirmed !== undefined
+      ? Boolean(Number(row.manager_confirmed))
+      : ['confirmed', 'completed'].includes(String(row.status || '').toLowerCase()),
+    managerConfirmedBy: row.manager_confirmed_by || '',
+    managerConfirmedAt: row.manager_confirmed_at || '',
+    adminDecision: row.admin_decision ? String(row.admin_decision).toLowerCase() : 'pending',
+    adminDecisionBy: row.admin_decision_by || '',
+    adminDecisionAt: row.admin_decision_at || '',
     requestDecision: row.requestDecision || '',
     requestNewDate: row.requestNewDate ? String(row.requestNewDate).slice(0, 10) : '',
     requestNewTime: row.requestNewTime ? String(row.requestNewTime).slice(0, 5) : ''
@@ -2396,12 +2404,28 @@ function renderBookings() {
             ${Array.isArray(b.deployedAssets) && b.deployedAssets.length ? `<div class="bk-sub" style="color:#5a4626">Assets deployed: ${b.deployedAssets.map(a => `${auditEscape(a.name)} (${a.qty_deployed}${a.current_stock != null ? ` · ${a.current_stock} left` : ''})`).join(', ')}</div>` : ''}
           </td>
           <td>${payPill}</td>
-          <td>${statusBadge(b.status)}${reqBadge}</td>
+          <td>${statusBadge(b.status)}${(() => {
+            const st = String(b.status || '').toLowerCase();
+            const adm = String(b.adminDecision || 'pending').toLowerCase();
+            if (!b.managerConfirmed && st === 'pending') {
+              return '<span class="badge badge-warning" style="margin-left:4px" title="Awaiting Manager confirmation before Admin can Accept or Decline">Awaiting Manager</span>';
+            }
+            if (b.managerConfirmed && st === 'confirmed' && adm === 'pending') {
+              return '<span class="badge badge-info" style="margin-left:4px" title="Confirmed by Manager — ready for Admin Accept / Decline">For Admin Review</span>';
+            }
+            if (adm === 'accepted') {
+              return '<span class="badge badge-success" style="margin-left:4px">Admin: Accepted</span>';
+            }
+            if (adm === 'declined' || (st === 'cancelled' && adm === 'declined')) {
+              return '<span class="badge badge-danger" style="margin-left:4px">Admin: Declined</span>';
+            }
+            return '';
+          })()}${reqBadge}</td>
           <td><div class="bk-actions">
             <button class="btn btn-outline btn-sm" onclick="showConfirmation(data.bookings[${realIdx}])">View</button>
-            ${b.status === 'Pending'
-              ? `<button class="btn btn-success btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'confirmed')">Accept</button><button class="btn btn-danger btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'cancelled')">Cancel</button>`
-              : b.status === 'Confirmed'
+            ${b.managerConfirmed && b.status === 'Confirmed' && String(b.adminDecision || 'pending').toLowerCase() === 'pending'
+              ? `<button class="btn btn-success btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'confirmed')">Accept</button><button class="btn btn-danger btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'cancelled')">Decline</button>`
+              : b.status === 'Confirmed' && String(b.adminDecision || '').toLowerCase() === 'accepted'
                 ? `<button class="btn btn-danger btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'cancelled')">Cancel</button>`
                 : ''}
           </div></td>
@@ -2700,10 +2724,23 @@ function showConfirmation(booking) {
       btn.addEventListener('click', fn);
       actions.appendChild(btn);
     };
-    if (stLower === 'pending') {
+    const mgrConfirmed = Boolean(booking.managerConfirmed);
+    const admDecision = String(booking.adminDecision || 'pending').toLowerCase();
+    const noteBadge = document.createElement('span');
+    noteBadge.className = `badge ${!mgrConfirmed ? 'badge-warning' : admDecision === 'accepted' ? 'badge-success' : admDecision === 'declined' ? 'badge-danger' : 'badge-info'}`;
+    noteBadge.style.marginRight = 'auto';
+    noteBadge.textContent = !mgrConfirmed
+      ? 'Awaiting Manager Confirmation'
+      : admDecision === 'accepted'
+        ? `Admin: Accepted${booking.adminDecisionBy ? ' (' + booking.adminDecisionBy + ')' : ''}`
+        : admDecision === 'declined'
+          ? `Admin: Declined${booking.adminDecisionBy ? ' (' + booking.adminDecisionBy + ')' : ''}`
+          : 'Manager Confirmed — Ready for Admin Decision';
+    actions.appendChild(noteBadge);
+    if (mgrConfirmed && stLower === 'confirmed' && admDecision === 'pending') {
       addAct('Accept & Confirm Booking', 'btn btn-success', () => adminHandleBookingDecision(booking.id, 'confirmed'));
-      addAct('Cancel / Decline Booking', 'btn btn-danger', () => adminHandleBookingDecision(booking.id, 'cancelled'));
-    } else if (stLower === 'confirmed') {
+      addAct('Decline Booking', 'btn btn-danger', () => adminHandleBookingDecision(booking.id, 'cancelled'));
+    } else if (stLower === 'confirmed' && admDecision === 'accepted') {
       addAct('Cancel Booking', 'btn btn-danger', () => adminHandleBookingDecision(booking.id, 'cancelled'));
     }
   }
@@ -2716,20 +2753,26 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
   const labels = { confirmed: 'Confirmed', cancelled: 'Cancelled' };
   const label = labels[nextStatus];
   if (!label) return;
+  if (!booking.managerConfirmed) {
+    notify('Manager must confirm this booking first before Admin can accept or decline.', '⏳');
+    return;
+  }
 
   let deployedAssetsPayload = null;
   let cancellationReason = '';
+  const isPendingAdminDecision = String(booking.adminDecision || 'pending').toLowerCase() === 'pending';
+  const adminDecisionPayload = nextStatus === 'confirmed' ? 'accepted' : (isPendingAdminDecision ? 'declined' : String(booking.adminDecision || 'declined').toLowerCase());
 
   if (nextStatus === 'confirmed') {
     const ok = await Swal.fire({
       title: 'Accept & Confirm Booking?',
       html: `<div style="text-align:left;font-size:13.5px;color:#444">
         <p style="margin:0 0 8px">Are you sure you want to accept <strong>${auditEscape(booking.client)}</strong>'s booking for <strong>${auditEscape(booking.event)}</strong> on <strong>${auditEscape(fmtDate(booking.date))}</strong>?</p>
-        <p style="margin:0;color:#666;font-size:12.5px">Once accepted, staff and asset deployments prepared by the Manager will remain attached in Booking Details.</p>
+        <p style="margin:0;color:#666;font-size:12.5px">Confirmed by Manager${booking.managerConfirmedBy ? ' (' + auditEscape(booking.managerConfirmedBy) + ')' : ''}. Once accepted, staff and asset deployments prepared by the Manager will remain attached in Booking Details.</p>
       </div>`,
       icon: 'question',
       showCancelButton: true,
-      confirmButtonText: 'Accept & Confirm',
+      confirmButtonText: 'Accept Booking',
       cancelButtonText: 'Go Back',
       confirmButtonColor: '#2d7a3a',
       reverseButtons: true
@@ -2737,12 +2780,13 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
     if (!ok.isConfirmed) return;
   } else if (nextStatus === 'cancelled') {
     const wasConfirmed = String(booking.status || '').toLowerCase() === 'confirmed';
+    const isDeclineAction = isPendingAdminDecision;
     const res = await Swal.fire({
-      title: wasConfirmed ? 'Cancel this confirmed booking?' : 'Cancel / Decline this booking?',
+      title: isDeclineAction ? 'Decline this booking?' : (wasConfirmed ? 'Cancel this confirmed booking?' : 'Cancel / Decline this booking?'),
       text: `${booking.client}'s ${booking.event} booking will be marked as Cancelled.${wasConfirmed ? ' Deducted ingredients and deployed assets will be restored to inventory.' : ''}`,
       icon: 'warning',
       input: 'textarea',
-      inputLabel: wasConfirmed ? 'Why is this booking cancelled? (required)' : 'Why is this booking declined? (required)',
+      inputLabel: isDeclineAction || !wasConfirmed ? 'Why is this booking declined? (required)' : 'Why is this booking cancelled? (required)',
       inputPlaceholder: 'Enter the reason for cancelling or declining this booking',
       inputAttributes: { maxlength: '500' },
       inputValidator: v => {
@@ -2750,7 +2794,7 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
         if (String(v).trim().length > 500) return 'Reason must be 500 characters or fewer.';
       },
       showCancelButton: true,
-      confirmButtonText: wasConfirmed ? 'Cancel Booking' : 'Cancel / Decline Booking',
+      confirmButtonText: isDeclineAction ? 'Decline Booking' : (wasConfirmed ? 'Cancel Booking' : 'Cancel / Decline Booking'),
       cancelButtonText: 'Go Back',
       confirmButtonColor: '#b42318',
       reverseButtons: true
@@ -2759,6 +2803,7 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
     cancellationReason = String(res.value || '').trim();
   }
 
+  let serverOut = null;
   if (booking.id && booking.id.startsWith('DB-')) {
     const dbId = booking.id.replace('DB-', '');
     try {
@@ -2767,11 +2812,13 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           status: nextStatus,
+          adminDecision: adminDecisionPayload,
           cancellationReason
         })
       });
       const out = await res.json().catch(() => ({}));
       if (!res.ok) { notify(out.error || `Failed to update booking.`, '❌'); return; }
+      serverOut = out;
       if (Array.isArray(out.deployedAssets) && out.deployedAssets.length) booking.deployedAssets = out.deployedAssets;
       if (window.notifyStockShortages) window.notifyStockShortages(out);
     } catch (e) {
@@ -2782,6 +2829,9 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
 
   booking.status = label;
   booking.cancellationReason = cancellationReason;
+  booking.managerConfirmed = serverOut && serverOut.managerConfirmed !== undefined ? Boolean(serverOut.managerConfirmed) : true;
+  booking.adminDecision = (serverOut && serverOut.adminDecision) || adminDecisionPayload;
+  if (serverOut && serverOut.adminDecisionBy) booking.adminDecisionBy = serverOut.adminDecisionBy;
   saveData();
   if (typeof syncInventoryFromAPI === 'function') await syncInventoryFromAPI();
   if (typeof fetchAssets === 'function') await fetchAssets();

@@ -167,6 +167,15 @@ async function ensureExtraSchema() {
     await pool.query('ALTER TABLE Bookings ADD COLUMN IF NOT EXISTS distance_km numeric(8, 2) NOT NULL DEFAULT 0');
     await pool.query('ALTER TABLE Bookings ADD COLUMN IF NOT EXISTS transport_fee numeric(10, 2) NOT NULL DEFAULT 500');
   }
+  if (!(await columnExists('Bookings', 'manager_confirmed'))) {
+    await pool.query('ALTER TABLE Bookings ADD COLUMN IF NOT EXISTS manager_confirmed smallint NOT NULL DEFAULT 0');
+    await pool.query('ALTER TABLE Bookings ADD COLUMN IF NOT EXISTS manager_confirmed_by varchar(80)');
+    await pool.query('ALTER TABLE Bookings ADD COLUMN IF NOT EXISTS manager_confirmed_at timestamp');
+    await pool.query("ALTER TABLE Bookings ADD COLUMN IF NOT EXISTS admin_decision varchar(20) NOT NULL DEFAULT 'pending'");
+    await pool.query('ALTER TABLE Bookings ADD COLUMN IF NOT EXISTS admin_decision_by varchar(80)');
+    await pool.query('ALTER TABLE Bookings ADD COLUMN IF NOT EXISTS admin_decision_at timestamp');
+    await pool.query("UPDATE Bookings SET manager_confirmed = 1, admin_decision = 'accepted' WHERE status IN ('confirmed', 'completed') AND COALESCE(manager_confirmed, 0) = 0");
+  }
   try {
     const [svCols] = await pool.query(
       "SELECT data_type FROM information_schema.columns WHERE table_schema = 'public' AND LOWER(table_name) = 'settings' AND LOWER(column_name) = 'settingvalue' LIMIT 1"

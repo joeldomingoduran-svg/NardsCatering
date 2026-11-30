@@ -106,6 +106,12 @@ CREATE TABLE IF NOT EXISTS "Bookings" (
   "requestNewTime" time,
   "requestDecision" varchar(10),
   "requestResponse" varchar(500),
+  "manager_confirmed" smallint NOT NULL DEFAULT 0,
+  "manager_confirmed_by" varchar(80),
+  "manager_confirmed_at" timestamp,
+  "admin_decision" varchar(20) NOT NULL DEFAULT 'pending',
+  "admin_decision_by" varchar(80),
+  "admin_decision_at" timestamp,
   "is_archived" smallint NOT NULL DEFAULT 0
 );
 

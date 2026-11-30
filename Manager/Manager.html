@@ -1285,6 +1285,14 @@ function paymentFieldsFromRow(row) {
     requestNewTime: row.requestNewTime ? String(row.requestNewTime).slice(0, 5) : '',
     requestDecision: row.requestDecision || '',
     requestResponse: row.requestResponse || '',
+    managerConfirmed: row.manager_confirmed !== undefined
+      ? Boolean(Number(row.manager_confirmed))
+      : ['confirmed', 'completed'].includes(String(row.status || '').toLowerCase()),
+    managerConfirmedBy: row.manager_confirmed_by || '',
+    managerConfirmedAt: row.manager_confirmed_at || '',
+    adminDecision: row.admin_decision ? String(row.admin_decision).toLowerCase() : 'pending',
+    adminDecisionBy: row.admin_decision_by || '',
+    adminDecisionAt: row.admin_decision_at || '',
     archived: Boolean(Number(row.is_archived))
   };
 }
@@ -2159,7 +2167,20 @@ function renderBookings() {
             ${Array.isArray(b.deployedAssets) && b.deployedAssets.length ? `<div class="bk-sub" style="color:#5a4626">Assets deployed: ${b.deployedAssets.map(a => `${auditEscape(a.name)} (${a.qty_deployed}${a.current_stock != null ? ` · ${a.current_stock} left` : ''})`).join(', ')}</div>` : ''}
           </td>
           <td>${payHtml}</td>
-          <td>${statusBadge(b.status)}${reqBadge}</td>
+          <td>${statusBadge(b.status)}${(() => {
+            const st = String(b.status || '').toLowerCase();
+            const adm = String(b.adminDecision || 'pending').toLowerCase();
+            if (adm === 'accepted') {
+              return '<span class="badge badge-success" style="margin-left:4px" title="Accepted by Admin">Admin: Accepted</span>';
+            }
+            if (adm === 'declined') {
+              return '<span class="badge badge-danger" style="margin-left:4px" title="Declined by Admin">Admin: Declined</span>';
+            }
+            if (b.managerConfirmed && st === 'confirmed') {
+              return '<span class="badge badge-warning" style="margin-left:4px" title="Confirmed by Manager — awaiting Admin acceptance">Awaiting Admin</span>';
+            }
+            return '';
+          })()}${reqBadge}</td>
           <td><div class="bk-actions">
             <button class="btn btn-outline btn-sm" onclick="showConfirmation(data.bookings[${realIdx}])">View</button>
             ${canManageBookings && !bookingArchiveView ? `<button class="btn btn-outline btn-sm" onclick="openBookingModal(${realIdx})">Edit</button>` : ''}
@@ -2636,6 +2657,7 @@ function showConfirmation(booking, options) {
       ${booking.paymentProof ? `<div class="confirm-field"><label>Receipt</label><p><button class="btn btn-primary btn-sm" onclick="openReceiptModal('${auditEscape(booking.paymentProof)}')">View receipt</button></p></div>` : ''}
       ${Array.isArray(booking.assignedEmployees) && booking.assignedEmployees.length ? `<div class="confirm-field" style="grid-column:1/-1"><label>Assigned Employees (${booking.assignedEmployees.length})</label><p>${booking.assignedEmployees.map(e => `${auditEscape(e.name)} (${auditEscape(e.job_role || 'Crew')})`).join(', ')}</p></div>` : ''}
       ${booking.cancellationReason ? `<div class="confirm-field" style="grid-column:1/-1"><label>Cancellation Reason</label><p>${auditEscape(booking.cancellationReason)}</p></div>` : ''}
+      ${booking.managerConfirmed || ['accepted', 'declined'].includes(String(booking.adminDecision || '').toLowerCase()) ? `<div class="confirm-field"><label>Admin Approval</label><p>${String(booking.adminDecision || 'pending').toLowerCase() === 'accepted' ? `<span class="badge badge-success">Accepted by Admin${booking.adminDecisionBy ? ' (' + auditEscape(booking.adminDecisionBy) + ')' : ''}</span>` : String(booking.adminDecision || 'pending').toLowerCase() === 'declined' ? `<span class="badge badge-danger">Declined by Admin${booking.adminDecisionBy ? ' (' + auditEscape(booking.adminDecisionBy) + ')' : ''}</span>` : '<span class="badge badge-warning">Awaiting Admin Acceptance</span>'}</p></div>` : ''}
       ${booking.notes ? `<div class="confirm-field" style="grid-column:1/-1"><label>Special Notes</label><p>${auditEscape(booking.notes)}</p></div>` : ''}
     </div>
     <div class="confirm-total">
@@ -2723,6 +2745,12 @@ async function applyBookingStatusChange(booking, nextStatus, cancellationReason,
       if (Array.isArray(response.deployedAssets) && response.deployedAssets.length) {
         booking.deployedAssets = response.deployedAssets;
       }
+      if (response.managerConfirmed !== undefined) booking.managerConfirmed = Boolean(response.managerConfirmed);
+      else if (nextStatus === 'confirmed') booking.managerConfirmed = true;
+      if (response.managerConfirmedBy !== undefined) booking.managerConfirmedBy = response.managerConfirmedBy || '';
+      if (response.adminDecision !== undefined) booking.adminDecision = String(response.adminDecision || 'pending').toLowerCase();
+      else if (nextStatus === 'confirmed') booking.adminDecision = 'pending';
+      if (response.adminDecisionBy !== undefined) booking.adminDecisionBy = response.adminDecisionBy || '';
       if (extraPayload && extraPayload.damageFee !== undefined) {
         booking.damageFee = Number(response.damageFeeAmount ?? extraPayload.damageFee) || 0;
         booking.damageFeePaid = Boolean(response.damageFeePaid ?? extraPayload.damageFeePaid);

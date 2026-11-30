@@ -752,3 +752,131 @@ test('Admin bookings renders View, Accept, and Cancel actions; expired inventory
   // 5 * 180 (900) + 3 * 95 (285) = 1185
   assert.equal(losses.totalLossAmount, 1185);
 });
+
+test('Manager confirmation unlocks Admin Accept/Decline and Admin decision is visible on Manager', async () => {
+  const state = {
+    status: 'pending',
+    manager_confirmed: 0,
+    manager_confirmed_by: null,
+    admin_decision: 'pending',
+    admin_decision_by: null,
+    stock: 20
+  };
+  const { ctrl } = loadBookingsController({
+    queryFn: async (sql, params = []) => {
+      if (/SELECT id, package, status, eventDate/i.test(sql)) {
+        return [[{
+          id: 88,
+          package: 'Silver 50',
+          status: state.status,
+          eventDate: '2030-11-12',
+          eventTime: '10:00:00',
+          guests: 50,
+          selected_menus: null,
+          manager_confirmed: state.manager_confirmed,
+          manager_confirmed_by: state.manager_confirmed_by,
+          admin_decision: state.admin_decision,
+          admin_decision_by: state.admin_decision_by
+        }]];
+      }
+      if (/SELECT COUNT\(\*\) AS cnt/i.test(sql)) return [[{ cnt: 0 }]];
+      if (/SELECT id FROM Bookings WHERE DATE/i.test(sql)) return [[]];
+      if (/FROM booking_deployed_assets/i.test(sql)) return [[]];
+      if (/SELECT id FROM Packages/i.test(sql)) return [[{ id: 9 }]];
+      if (/SELECT max_guests, min_guests FROM Packages/i.test(sql)) return [[{ max_guests: 50, min_guests: 0 }]];
+      if (/FROM \(SELECT DISTINCT dish_id FROM PackageDishes/i.test(sql)) {
+        return [[{ inventory_id: 15, name: 'Pork Belly', current_stock: state.stock, required_qty: 5 }]];
+      }
+      if (/UPDATE Inventory SET quantity = \?/i.test(sql)) {
+        state.stock = params[0];
+        return [{ affectedRows: 1 }];
+      }
+      if (/UPDATE Bookings SET status = \?, cancellationReason = NULL, manager_confirmed = 1, manager_confirmed_by = \?/i.test(sql)) {
+        state.status = params[0];
+        state.manager_confirmed = 1;
+        state.manager_confirmed_by = params[1];
+        state.admin_decision = 'pending';
+        state.admin_decision_by = null;
+        return [{ affectedRows: 1 }];
+      }
+      if (/UPDATE Bookings SET status = \?, cancellationReason = NULL, manager_confirmed = 1, admin_decision = 'accepted'/i.test(sql)) {
+        state.status = params[0];
+        state.admin_decision = 'accepted';
+        state.admin_decision_by = params[1];
+        return [{ affectedRows: 1 }];
+      }
+      if (/UPDATE Bookings SET status = \?, cancellationReason = \?, admin_decision = 'declined'/i.test(sql)) {
+        state.status = params[0];
+        state.admin_decision = 'declined';
+        state.admin_decision_by = params[2];
+        return [{ affectedRows: 1 }];
+      }
+      if (/^\s*SELECT/i.test(sql)) return [[]];
+      return [{ affectedRows: 1 }];
+    }
+  });
+
+  // 1. Admin cannot accept or decline before Manager confirms
+  const prematureRes = makeRes();
+  await ctrl.updateBookingStatus({
+    params: { id: 88 },
+    user: { role: 'admin', username: 'admin_boss' },
+    body: { status: 'confirmed', adminDecision: 'accepted' }
+  }, prematureRes);
+  assert.equal(prematureRes.statusCode, 400);
+  assert.match(prematureRes.payload.error, /Manager must confirm/i);
+
+  // 2. Manager confirms booking -> stock deducted, managerConfirmed=true, adminDecision='pending'
+  const mgrRes = makeRes();
+  await ctrl.updateBookingStatus({
+    params: { id: 88 },
+    user: { role: 'manager', username: 'mgr_ana' },
+    body: { status: 'confirmed' }
+  }, mgrRes);
+  assert.equal(mgrRes.statusCode, 200);
+  assert.equal(mgrRes.payload.inventoryDeducted, true);
+  assert.equal(mgrRes.payload.managerConfirmed, true);
+  assert.equal(mgrRes.payload.adminDecision, 'pending');
+  assert.equal(state.stock, 15);
+
+  // 3. Admin accepts Manager-confirmed booking -> stock NOT double-deducted, adminDecision='accepted'
+  const admAcceptRes = makeRes();
+  await ctrl.updateBookingStatus({
+    params: { id: 88 },
+    user: { role: 'admin', username: 'admin_boss' },
+    body: { status: 'confirmed', adminDecision: 'accepted' }
+  }, admAcceptRes);
+  assert.equal(admAcceptRes.statusCode, 200);
+  assert.equal(admAcceptRes.payload.inventoryDeducted, false);
+  assert.equal(admAcceptRes.payload.adminDecision, 'accepted');
+  assert.equal(admAcceptRes.payload.adminDecisionBy, 'admin_boss');
+  assert.equal(state.stock, 15);
+
+  // 4. Reset to Manager-confirmed pending Admin review and test Admin Decline restores stock
+  state.status = 'confirmed';
+  state.manager_confirmed = 1;
+  state.admin_decision = 'pending';
+  state.admin_decision_by = null;
+  const admDeclineRes = makeRes();
+  await ctrl.updateBookingStatus({
+    params: { id: 88 },
+    user: { role: 'admin', username: 'admin_boss' },
+    body: { status: 'cancelled', adminDecision: 'declined', cancellationReason: 'Double check date unavailable' }
+  }, admDeclineRes);
+  assert.equal(admDeclineRes.statusCode, 200);
+  assert.equal(admDeclineRes.payload.stockRestored, true);
+  assert.equal(admDeclineRes.payload.adminDecision, 'declined');
+  assert.equal(state.stock, 20);
+
+  // 5. Verify UI gating on Admin and Admin status badges on Manager
+  const adminHtml = read('Admin/Admin.html');
+  assert.match(adminHtml, /b\.managerConfirmed && b\.status === 'Confirmed' && String\(b\.adminDecision \|\| 'pending'\)\.toLowerCase\(\) === 'pending'/);
+  assert.match(adminHtml, /Awaiting Manager/);
+  assert.match(adminHtml, /Admin: Accepted/);
+
+  const managerHtml = read('Manager/Manager.html');
+  assert.match(managerHtml, /Admin: Accepted/);
+  assert.match(managerHtml, /Awaiting Admin/);
+  assert.match(managerHtml, /Admin: Declined/);
+  assert.match(managerHtml, /Accepted by Admin/);
+});

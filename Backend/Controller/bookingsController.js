@@ -1413,7 +1413,7 @@ exports.updateBookingStatus = async (req, res) => {
     await conn.beginTransaction();
 
     const [bookingRows] = await conn.query(
-      "SELECT id, package, status, eventDate, eventTime, guests, paymentOption, paymentProof, selected_menus, amountDue, gcashRef FROM Bookings WHERE id = ? FOR UPDATE",
+      "SELECT id, package, status, eventDate, eventTime, guests, paymentOption, paymentProof, selected_menus, amountDue, gcashRef, manager_confirmed, manager_confirmed_by, manager_confirmed_at, admin_decision, admin_decision_by, admin_decision_at FROM Bookings WHERE id = ? FOR UPDATE",
       [req.params.id]
     );
     if (!bookingRows.length) {
@@ -1422,6 +1422,17 @@ exports.updateBookingStatus = async (req, res) => {
     }
 
     const booking = bookingRows[0];
+    const actorRole = String(req.user?.role || '').toLowerCase();
+    const actorName = req.user?.username || 'system';
+    const requestedAdminDecision = typeof req.body.adminDecision === 'string'
+      ? req.body.adminDecision.trim().toLowerCase()
+      : '';
+    const alreadyManagerConfirmed = Number(booking.manager_confirmed) === 1 || String(booking.status || '').toLowerCase() === 'confirmed';
+
+    if (actorRole === 'admin' && !alreadyManagerConfirmed && (status === 'confirmed' || status === 'cancelled' || requestedAdminDecision === 'accepted' || requestedAdminDecision === 'declined')) {
+      await conn.rollback();
+      return res.status(400).json({ error: 'Manager must confirm this booking first before Admin can accept or decline.' });
+    }
     if (booking.status === 'completed' && status !== 'completed') {
       await conn.rollback();
       return res.status(400).json({ error: 'Completed bookings cannot change status.' });
@@ -1433,6 +1444,9 @@ exports.updateBookingStatus = async (req, res) => {
     const isTransitionToConfirmed = status === 'confirmed' && booking.status !== 'confirmed';
     const isConfirmedCancelled = booking.status === 'confirmed' && status === 'cancelled';
     const isTransitionToCompleted = status === 'completed' && booking.status !== 'completed';
+    const isManagerConfirming = isTransitionToConfirmed && actorRole !== 'admin';
+    const isAdminAccepting = actorRole === 'admin' && status === 'confirmed';
+    const isAdminDeclining = actorRole === 'admin' && status === 'cancelled' && (requestedAdminDecision === 'declined' || !booking.admin_decision || booking.admin_decision === 'pending');
     let stockShortages = [];
     let returnedAssetsSummary = [];
     let deployedAssetsSummary = [];
@@ -1693,6 +1707,21 @@ exports.updateBookingStatus = async (req, res) => {
         "UPDATE Bookings SET status = ?, cancellationReason = NULL, damage_fee_amount = ?, damage_fee_paid = ?, damage_conflict_notes = ? WHERE id = ?",
         [status, damageFeeAmount, damageFeePaid ? 1 : 0, conflictNotes || null, req.params.id]
       );
+    } else if (isManagerConfirming) {
+      await conn.query(
+        "UPDATE Bookings SET status = ?, cancellationReason = NULL, manager_confirmed = 1, manager_confirmed_by = ?, manager_confirmed_at = NOW(), admin_decision = 'pending', admin_decision_by = NULL, admin_decision_at = NULL WHERE id = ?",
+        [status, actorName, req.params.id]
+      );
+    } else if (isAdminAccepting) {
+      await conn.query(
+        "UPDATE Bookings SET status = ?, cancellationReason = NULL, manager_confirmed = 1, admin_decision = 'accepted', admin_decision_by = ?, admin_decision_at = NOW() WHERE id = ?",
+        [status, actorName, req.params.id]
+      );
+    } else if (isAdminDeclining) {
+      await conn.query(
+        "UPDATE Bookings SET status = ?, cancellationReason = ?, admin_decision = 'declined', admin_decision_by = ?, admin_decision_at = NOW() WHERE id = ?",
+        [status, cancellationReason, actorName, req.params.id]
+      );
     } else {
       await conn.query(
         "UPDATE Bookings SET status = ?, cancellationReason = ? WHERE id = ?",
@@ -1766,7 +1795,21 @@ exports.updateBookingStatus = async (req, res) => {
     } catch (paySyncErr) {}
 
     await conn.commit();
-    await notify('status', 'Booking status updated', `Booking #${req.params.id} is now ${status} (by ${req.user?.username || 'system'}).`, ['admin', 'manager', 'staff'], 'bookings');
+    const notifyTitle = isAdminAccepting
+      ? 'Booking accepted by Admin'
+      : isAdminDeclining
+        ? 'Booking declined by Admin'
+        : isManagerConfirming
+          ? 'Booking confirmed by Manager — awaiting Admin approval'
+          : 'Booking status updated';
+    const notifyMsg = isAdminAccepting
+      ? `Booking #${req.params.id} was accepted by Admin (${actorName}).`
+      : isAdminDeclining
+        ? `Booking #${req.params.id} was declined by Admin (${actorName}). Reason: ${cancellationReason}`
+        : isManagerConfirming
+          ? `Booking #${req.params.id} was confirmed by Manager (${actorName}) and is now ready for Admin accept/decline.`
+          : `Booking #${req.params.id} is now ${status} (by ${actorName}).`;
+    await notify('status', notifyTitle, notifyMsg, ['admin', 'manager', 'staff'], 'bookings');
     if (stockShortages.length) {
       await notify(
         'warning',
@@ -1785,7 +1828,11 @@ exports.updateBookingStatus = async (req, res) => {
       returnedAssetsSummary,
       damageFeeAmount,
       damageFeePaid,
-      conflictNotes
+      conflictNotes,
+      managerConfirmed: isManagerConfirming || isAdminAccepting ? true : Number(booking.manager_confirmed) === 1,
+      managerConfirmedBy: isManagerConfirming ? actorName : (booking.manager_confirmed_by || null),
+      adminDecision: isAdminAccepting ? 'accepted' : isAdminDeclining ? 'declined' : isManagerConfirming ? 'pending' : (booking.admin_decision || 'pending'),
+      adminDecisionBy: (isAdminAccepting || isAdminDeclining) ? actorName : isManagerConfirming ? null : (booking.admin_decision_by || null)
     });
   } catch (err) {
     await conn.rollback();
