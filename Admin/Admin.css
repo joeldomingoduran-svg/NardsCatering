@@ -820,3 +820,13 @@ button, .btn, a, select, input[type="checkbox"], input[type="radio"],
 .recent-item[onclick]:hover { border-color: var(--gold); background: var(--gold-light); transform: translateY(-1px); }
 .compact-alert-toggle { border: 1.5px solid #C6B18B !important; background: #FFFDF8 !important; color: var(--dark) !important; border-radius: 8px; font-weight: 600; box-shadow: 0 1px 2px rgba(58,45,26,0.08); }
 .compact-alert-toggle:hover { border-color: var(--gold) !important; background: var(--gold-light) !important; }
+
+/* Clean grouped Booking Details modal action toolbar */
+.confirm-modal-wide { width: 680px !important; max-width: 95vw; }
+.confirm-actions-bar { margin-top: 16px; padding-top: 14px; border-top: 1px solid #EAE0CD; display: flex; flex-direction: column; gap: 10px; }
+.confirm-actions-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.confirm-actions-group--docs { background: #FAF6ED; border: 1px solid #EDE3CE; border-radius: 10px; padding: 8px 12px; }
+.confirm-actions-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; color: var(--text-muted); white-space: nowrap; min-width: 82px; }
+.confirm-actions-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; }
+.confirm-actions-btns .btn { height: 32px; padding: 0 12px; font-size: 12.5px; display: inline-flex; align-items: center; justify-content: center; border-radius: 7px; white-space: nowrap; box-sizing: border-box; }
+.confirm-actions-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 4px; }

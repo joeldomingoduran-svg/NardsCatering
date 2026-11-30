@@ -1947,41 +1947,9 @@
               }).catch(function () {});
           }
         }
-        const actions = document.querySelector('#confirm-modal .modal-actions');
-        if (actions && booking) {
-          const oldSheet = actions.querySelector('[data-op="event-sheet"]');
-          if (oldSheet) oldSheet.remove();
-          const btnSheet = document.createElement('button');
-          btnSheet.type = 'button';
-          btnSheet.className = 'btn btn-outline';
-          btnSheet.dataset.op = 'event-sheet';
-          btnSheet.textContent = 'Print Event Sheet';
-          btnSheet.addEventListener('click', function () { window.printBookingEventSheet(booking); });
-          actions.appendChild(btnSheet);
-
-          const oldContract = actions.querySelector('[data-op="contract-invoice"]');
-          if (oldContract) oldContract.remove();
-          if (String(booking.id || '').startsWith('DB-')) {
-            const btnContract = document.createElement('button');
-            btnContract.type = 'button';
-            btnContract.className = 'btn btn-outline';
-            btnContract.dataset.op = 'contract-invoice';
-            btnContract.textContent = 'Contract / Invoice';
-            btnContract.addEventListener('click', function () { window.printBookingContractInvoice(booking); });
-            actions.appendChild(btnContract);
-
-            const oldPull = actions.querySelector('[data-op="kitchen-pulllist"]');
-            if (oldPull) oldPull.remove();
-            const btnPull = document.createElement('button');
-            btnPull.type = 'button';
-            btnPull.className = 'btn btn-primary';
-            btnPull.dataset.op = 'kitchen-pulllist';
-            btnPull.textContent = 'Kitchen Pull-List';
-            btnPull.addEventListener('click', function () { window.printKitchenPullList(booking); });
-            actions.appendChild(btnPull);
-          }
-
-          const oldPay = actions.querySelector('[data-op="record-payment"]');
+        const docActions = document.getElementById('booking-doc-actions') || document.querySelector('#confirm-modal .modal-actions');
+        if (docActions && booking) {
+          const oldPay = docActions.querySelector('[data-op="record-payment"]');
           if (oldPay) oldPay.remove();
           const u = currentUser();
           const canRecordPay = (u.role === 'admin' || u.role === 'manager')
@@ -1990,14 +1958,46 @@
           if (canRecordPay) {
             const btnPay = document.createElement('button');
             btnPay.type = 'button';
-            btnPay.className = 'btn btn-success';
+            btnPay.className = 'btn btn-success btn-sm';
             btnPay.dataset.op = 'record-payment';
             btnPay.textContent = '+ Record Payment';
             btnPay.addEventListener('click', function () { window.openRecordPaymentModal(booking.id); });
-            actions.appendChild(btnPay);
+            docActions.prepend(btnPay);
           }
 
-          const oldRef = actions.querySelector('[data-op="refund-receipt"]');
+          const oldContract = docActions.querySelector('[data-op="contract-invoice"]');
+          if (oldContract) oldContract.remove();
+          if (String(booking.id || '').startsWith('DB-')) {
+            const btnContract = document.createElement('button');
+            btnContract.type = 'button';
+            btnContract.className = 'btn btn-outline btn-sm';
+            btnContract.dataset.op = 'contract-invoice';
+            btnContract.textContent = 'Contract / Invoice';
+            btnContract.addEventListener('click', function () { window.printBookingContractInvoice(booking); });
+            docActions.appendChild(btnContract);
+
+            const oldPull = docActions.querySelector('[data-op="kitchen-pulllist"]');
+            if (oldPull) oldPull.remove();
+            const btnPull = document.createElement('button');
+            btnPull.type = 'button';
+            btnPull.className = 'btn btn-primary btn-sm';
+            btnPull.dataset.op = 'kitchen-pulllist';
+            btnPull.textContent = 'Kitchen Pull-List';
+            btnPull.addEventListener('click', function () { window.printKitchenPullList(booking); });
+            docActions.appendChild(btnPull);
+          }
+
+          const oldSheet = docActions.querySelector('[data-op="event-sheet"]');
+          if (oldSheet) oldSheet.remove();
+          const btnSheet = document.createElement('button');
+          btnSheet.type = 'button';
+          btnSheet.className = 'btn btn-outline btn-sm';
+          btnSheet.dataset.op = 'event-sheet';
+          btnSheet.textContent = 'Event Sheet';
+          btnSheet.addEventListener('click', function () { window.printBookingEventSheet(booking); });
+          docActions.appendChild(btnSheet);
+
+          const oldRef = docActions.querySelector('[data-op="refund-receipt"]');
           if (oldRef) oldRef.remove();
           const canUploadRefund = (u.role === 'admin' || u.role === 'manager')
             && String(booking.id || '').startsWith('DB-')
@@ -2006,11 +2006,11 @@
           if (canUploadRefund) {
             const btnRef = document.createElement('button');
             btnRef.type = 'button';
-            btnRef.className = 'btn btn-primary';
+            btnRef.className = 'btn btn-primary btn-sm';
             btnRef.dataset.op = 'refund-receipt';
             btnRef.textContent = booking.refundReceipt ? 'Update Refund Receipt' : 'Upload Refund Receipt';
             btnRef.addEventListener('click', function () { window.openRefundReceiptModal(booking.id); });
-            actions.appendChild(btnRef);
+            docActions.appendChild(btnRef);
           }
         }
         return res;

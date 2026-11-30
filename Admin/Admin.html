@@ -588,7 +588,7 @@
 
 
 <div class="modal-overlay" id="confirm-modal">
-  <div class="modal" style="width:620px">
+  <div class="modal confirm-modal-wide">
     <div class="modal-title">
       <span>Booking Confirmation</span>
       <button class="modal-close" onclick="closeModal('confirm-modal')">✕</button>
@@ -599,11 +599,19 @@
       <div class="bs-step active"><div class="bs-dot">3</div>Confirmed</div>
     </div>
     <div class="confirm-box" id="confirm-box-content"></div>
-    <div class="modal-actions" style="margin-top:20px;justify-content:space-between;flex-wrap:wrap;gap:8px">
-      <div id="booking-view-actions" style="display:flex;gap:8px;flex-wrap:wrap"></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-left:auto">
-        <button class="btn btn-outline" onclick="closeModal('confirm-modal')">Close</button>
-        <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
+    <div class="confirm-actions-bar">
+      <div class="confirm-actions-group">
+        <span class="confirm-actions-label">Booking</span>
+        <div id="booking-view-actions" class="confirm-actions-btns"></div>
+      </div>
+      <div class="confirm-actions-group confirm-actions-group--docs">
+        <span class="confirm-actions-label">Docs &amp; Pay</span>
+        <div id="booking-doc-actions" class="confirm-actions-btns">
+          <button type="button" class="btn btn-outline btn-sm" onclick="window.print()">Print / Save PDF</button>
+        </div>
+      </div>
+      <div class="confirm-actions-footer">
+        <button type="button" class="btn btn-outline btn-sm" onclick="closeModal('confirm-modal')">Close</button>
       </div>
     </div>
   </div>
