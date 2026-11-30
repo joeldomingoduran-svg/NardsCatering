@@ -54,6 +54,55 @@
     return { key: 'fresh', label: 'Fresh (' + daysLeft + 'd left)', cls: 'badge-success', daysLeft };
   };
 
+  window.computeExpiredInventoryLosses = function (invList) {
+    const today = manilaTodayStr();
+    const list = Array.isArray(invList) ? invList : ((window.data && Array.isArray(window.data.inventory)) ? window.data.inventory : []);
+    let totalLossAmount = 0;
+    let totalExpiredUnits = 0;
+    const details = [];
+    list.forEach(function (item) {
+      if (!item || item.archived) return;
+      const defaultUnitCost = Math.max(0, Number(item.costPerUnit) || 0);
+      const lots = Array.isArray(item.batches) ? item.batches : [];
+      if (lots.length > 0) {
+        let itemQty = 0;
+        let itemLoss = 0;
+        const expiredLots = [];
+        lots.forEach(function (lot) {
+          const rem = Math.max(0, Number(lot.qty_remaining) || 0);
+          const exp = lot.expiry_date ? String(lot.expiry_date).slice(0, 10) : '';
+          if (rem > 0 && exp && exp <= today) {
+            const uCost = Number(lot.unit_cost) > 0 ? Number(lot.unit_cost) : defaultUnitCost;
+            const loss = Math.round(rem * uCost * 100) / 100;
+            itemQty += rem;
+            itemLoss += loss;
+            expiredLots.push({ batchCode: lot.batch_code, qty: rem, expiryDate: exp, unitCost: uCost, loss });
+          }
+        });
+        if (itemQty > 0) {
+          totalExpiredUnits += itemQty;
+          totalLossAmount += itemLoss;
+          details.push({ name: item.name, unit: item.unit || 'pcs', expiredQty: itemQty, lossAmount: Math.round(itemLoss * 100) / 100, expiryDate: expiredLots[0].expiryDate, expiredLots: expiredLots });
+        }
+      } else {
+        const expInfo = window.getExpiryInfo(item);
+        const qty = Math.max(0, Number(item.stock) || 0);
+        if (expInfo.key === 'expired' && qty > 0) {
+          const loss = Math.round(qty * defaultUnitCost * 100) / 100;
+          totalExpiredUnits += qty;
+          totalLossAmount += loss;
+          details.push({ name: item.name, unit: item.unit || 'pcs', expiredQty: qty, lossAmount: loss, expiryDate: String(item.expiryDate || '').slice(0, 10), expiredLots: [] });
+        }
+      }
+    });
+    return {
+      totalLossAmount: Math.round(totalLossAmount * 100) / 100,
+      totalExpiredUnits: Math.round(totalExpiredUnits * 1000) / 1000,
+      expiredItemCount: details.length,
+      details: details
+    };
+  };
+
   function bookingTotalWithDamages(b) {
     if (!b) return 0;
     const base = Number(b.amount) || 0;
@@ -1207,13 +1256,18 @@
     const low = activeInventory.filter(function (i) { return typeof window.stockStatus === 'function' && window.stockStatus(i).key === 'low'; });
     const expired = activeInventory.filter(function (i) { return window.getExpiryInfo(i).key === 'expired' && Number(i.stock) > 0; });
     const expiring = activeInventory.filter(function (i) { return window.getExpiryInfo(i).key === 'soon' && Number(i.stock) > 0; });
+    const lossStats = window.computeExpiredInventoryLosses(activeInventory);
     const rData = window._latestReadinessData || null;
 
     const chips = [];
     const detailLines = [];
-    if (expired.length) {
-      chips.push('<span class="compact-chip compact-chip-danger">&#9200; ' + expired.length + ' Expired</span>');
-      detailLines.push('<div><strong style="color:#9b1c1c">Expired Perishables:</strong> ' + expired.map(function (i) { return esc(i.name) + ' (' + esc(i.expiryDate) + ')'; }).join(', ') + '</div>');
+    if (expired.length || lossStats.expiredItemCount > 0) {
+      const lossTxt = lossStats.totalLossAmount > 0 ? ' (Loss: ' + money(lossStats.totalLossAmount) + ')' : '';
+      chips.push('<span class="compact-chip compact-chip-danger" style="cursor:pointer" title="Filter expired items" onclick="document.querySelector(\'#inv-perish-pills [data-pf=expiring]\')?.click()">&#9200; ' + Math.max(expired.length, lossStats.expiredItemCount) + ' Expired' + esc(lossTxt) + '</span>');
+      const lossDetails = lossStats.details.length
+        ? lossStats.details.map(function (d) { return esc(d.name) + ' (' + d.expiredQty + ' ' + esc(d.unit) + (d.lossAmount > 0 ? ', Loss ' + money(d.lossAmount) : '') + ', exp ' + esc(d.expiryDate) + ')'; }).join(', ')
+        : expired.map(function (i) { return esc(i.name) + ' (' + esc(i.expiryDate) + ')'; }).join(', ');
+      detailLines.push('<div><strong style="color:#9b1c1c">Expired Perishables' + (lossStats.totalLossAmount > 0 ? ' &mdash; Est. Loss: ' + money(lossStats.totalLossAmount) : '') + ':</strong> ' + lossDetails + '</div>');
     }
     if (expiring.length) {
       chips.push('<span class="compact-chip compact-chip-warn">&#9888;&#65039; ' + expiring.length + ' Expiring Soon</span>');
@@ -1293,9 +1347,10 @@
       invCard.style.marginTop = '20px';
       invCard.innerHTML =
         '<div class="card-title">Inventory, Perishables &amp; Damaged Assets Report</div>' +
-        '<div class="stats-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:14px">' +
+        '<div class="stats-grid" style="grid-template-columns:repeat(5,1fr);margin-bottom:14px">' +
           '<div class="stat-card"><div class="stat-label">Perishable Items</div><div class="stat-value" id="rep-perish-count">0</div></div>' +
           '<div class="stat-card"><div class="stat-label">Expiring / Expired</div><div class="stat-value" id="rep-expiring-count">0</div></div>' +
+          '<div class="stat-card"><div class="stat-label">Expired Stock Loss</div><div class="stat-value" style="color:#b42318" id="rep-expired-loss">&#8369;0</div></div>' +
           '<div class="stat-card"><div class="stat-label">Damaged Asset Units</div><div class="stat-value" id="rep-damaged-count">0</div></div>' +
           '<div class="stat-card"><div class="stat-label">Total Stock Cost Value</div><div class="stat-value" id="rep-inv-value">&#8369;0</div></div>' +
         '</div>' +
@@ -1529,13 +1584,17 @@
           const s = typeof window.stockStatus === 'function' ? window.stockStatus(i) : { label: 'OK', cls: 'badge-success', fillCls: 'fill-success', pct: 100 };
           const ex = window.getExpiryInfo(i);
           const expPill = ex.cls
-            ? '<span class="badge ' + ex.cls + '">' + esc(ex.label) + '</span>'
-            : '<span class="badge" style="' + (ex.style || '') + '">' + esc(ex.label) + '</span>';
+            ? '<span class="badge ' + ex.cls + '" style="cursor:pointer" title="Click to inspect FEFO batch lots &amp; expiry losses" onclick="window.openInventoryBatchesModal(' + realIdx + ')">' + esc(ex.label) + '</span>'
+            : '<span class="badge" style="cursor:pointer;' + (ex.style || '') + '" title="Click to inspect FEFO batch lots" onclick="window.openInventoryBatchesModal(' + realIdx + ')">' + esc(ex.label) + '</span>';
           const expDateLine = i.isPerishable && i.expiryDate ? '<br><small style="color:var(--text-muted)">Exp: ' + esc(i.expiryDate) + '</small>' : '';
+          const itemLossData = window.computeExpiredInventoryLosses([i]);
+          const expLossLine = itemLossData.totalLossAmount > 0
+            ? '<br><small style="color:#b42318;font-weight:700">Expired Loss: ' + esc(money(itemLossData.totalLossAmount)) + '</small>'
+            : '';
           const lots = Array.isArray(i.batches) ? i.batches : [];
           const lotsLine = (lots.length > 0 || (i.isPerishable && i.dbId))
-            ? '<br><button type="button" class="btn btn-outline btn-sm" style="margin-top:4px;padding:2px 8px;font-size:11px" onclick="window.openInventoryBatchesModal(' + realIdx + ')">'
-              + (lots.length > 1 ? 'FEFO Lots (' + lots.length + ')' : 'View Lots')
+            ? '<br><button type="button" class="btn btn-outline btn-sm" style="margin-top:4px;padding:2px 8px;font-size:11px;cursor:pointer" onclick="window.openInventoryBatchesModal(' + realIdx + ')">'
+              + (lots.length > 1 ? 'FEFO Lots (' + lots.length + ')' : 'FEFO Lots')
               + '</button>'
             : '';
           const metaLine = esc(i.category || 'Other') + (i.supplier ? ' &middot; ' + esc(i.supplier) : '') + (Number(i.costPerUnit) > 0 ? ' &middot; ' + money(i.costPerUnit) + '/' + esc(i.unit || 'pc') : '');
@@ -1552,7 +1611,7 @@
             '<td><strong>' + esc(i.name) + '</strong><br><small style="color:var(--text-muted)">' + metaLine + '</small></td>' +
             '<td><strong>' + esc(i.stock) + '</strong> ' + esc(i.unit || '') + '</td>' +
             '<td>' + esc(i.min) + ' / ' + esc(i.good) + '</td>' +
-            '<td>' + expPill + expDateLine + lotsLine + '</td>' +
+            '<td>' + expPill + expDateLine + expLossLine + lotsLine + '</td>' +
             '<td style="min-width:110px"><div style="font-size:12px;color:var(--text-muted)">' + Math.round(s.pct) + '%</div><div class="progress-bar"><div class="progress-fill ' + s.fillCls + '" style="width:' + s.pct + '%"></div></div></td>' +
             '<td>' + (arch ? '<span class="badge badge-warning">Archived</span>' : '<span class="badge ' + s.cls + '">' + esc(s.label) + '</span>') + '</td>' +
             '<td style="font-size:12px;color:var(--text-muted)">' + esc(arch ? (i.archivedAt || i.updated || '-') : (i.updated || '-')) + '</td>' +
@@ -1674,10 +1733,12 @@
         // Inventory + Perishables + Damaged summary in Reports
         const perishCount = inv.filter(function (i) { return i.isPerishable; }).length;
         const expSoonOrExpired = inv.filter(function (i) { const k = window.getExpiryInfo(i).key; return (k === 'expired' || k === 'soon') && Number(i.stock) > 0; }).length;
+        const expLossSummary = window.computeExpiredInventoryLosses(inv);
         const dmgUnits = assets.reduce(function (s, a) { return s + (Number(a.damaged_qty) || 0); }, 0);
         const stockVal = inv.reduce(function (s, i) { return s + (Number(i.stock) || 0) * (Number(i.costPerUnit) || 0); }, 0);
         setTxt('rep-perish-count', String(perishCount));
         setTxt('rep-expiring-count', String(expSoonOrExpired));
+        setTxt('rep-expired-loss', money(expLossSummary.totalLossAmount));
         setTxt('rep-damaged-count', String(dmgUnits));
         setTxt('rep-inv-value', money(Number(stockVal.toFixed(2))));
 
@@ -2141,30 +2202,73 @@
       const payload = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(payload.error || 'Could not load batch lots.');
       const batches = Array.isArray(payload.batches) ? payload.batches : [];
+      const today = manilaTodayStr();
+      const defaultCost = Math.max(0, Number(item.costPerUnit) || 0);
+      let totalExpiredQty = 0;
+      let totalExpiredLoss = 0;
       const rowsHtml = batches.length
         ? batches.map(function (b) {
             const rem = Number(b.qty_remaining) || 0;
             const ini = Number(b.qty_initial) || 0;
-            const exp = b.expiry_date ? String(b.expiry_date).slice(0, 10) : 'No expiry';
-            const status = rem <= 0 ? 'Depleted' : (b.expiry_date && b.expiry_date < todayIso() ? 'Expired' : 'Active FEFO');
-            const color = rem <= 0 ? '#6b7280' : (status === 'Expired' ? '#b42318' : '#15803d');
+            const exp = b.expiry_date ? String(b.expiry_date).slice(0, 10) : '';
+            const isExpired = rem > 0 && exp && exp <= today;
+            const uCost = Number(b.unit_cost) > 0 ? Number(b.unit_cost) : defaultCost;
+            const lotLoss = isExpired ? Math.round(rem * uCost * 100) / 100 : 0;
+            if (isExpired) {
+              totalExpiredQty += rem;
+              totalExpiredLoss += lotLoss;
+            }
+            const status = rem <= 0 ? 'Depleted' : (isExpired ? 'Expired' : 'Active FEFO');
+            const color = rem <= 0 ? '#6b7280' : (isExpired ? '#b42318' : '#15803d');
             return '<tr>'
               + '<td><code>' + esc(b.batch_code || ('LOT-' + b.id)) + '</code></td>'
               + '<td><strong>' + rem + '</strong> / ' + ini + ' ' + esc(item.unit || '') + '</td>'
-              + '<td>' + esc(exp) + '</td>'
-              + '<td>' + (Number(b.unit_cost) > 0 ? esc(money(b.unit_cost)) : '&mdash;') + '</td>'
-              + '<td>' + esc(b.supplier || '&mdash;') + '</td>'
-              + '<td style="color:' + color + ';font-weight:600">' + esc(status) + '</td>'
+              + '<td>' + esc(exp || 'No expiry') + '</td>'
+              + '<td>' + (uCost > 0 ? esc(money(uCost)) : '&mdash;') + '</td>'
+              + '<td>' + (isExpired ? '<strong style="color:#b42318">' + esc(money(lotLoss)) + '</strong>' : '<span style="color:#666">&mdash;</span>') + '</td>'
+              + '<td style="color:' + color + ';font-weight:600">' + esc(status)
+              + (isExpired ? '<br><button type="button" class="btn btn-warning btn-sm" style="margin-top:3px;padding:2px 6px;font-size:10px;background:#b45309;color:#fff;border:0;cursor:pointer" data-dispose-batch="' + Number(b.id) + '" data-dispose-qty="' + Math.trunc(rem) + '">Dispose</button>' : '')
+              + '</td>'
               + '</tr>';
           }).join('')
         : '<tr><td colspan="6" style="text-align:center;color:#666">No batch lots recorded yet for this item.</td></tr>';
+      const lossBanner = totalExpiredQty > 0
+        ? '<div style="margin:0 0 10px;padding:8px 10px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#9b1c1c;font-size:12.5px;text-align:left"><strong>Expired Stock Loss Computed:</strong> ' + totalExpiredQty + ' ' + esc(item.unit || 'units') + ' expired &mdash; <strong>Estimated Loss: ' + esc(money(Math.round(totalExpiredLoss * 100) / 100)) + '</strong></div>'
+        : '';
       await window.Swal.fire({
         title: 'FEFO Batch Lots &mdash; ' + esc(item.name),
-        width: 720,
+        width: 760,
         html: '<p style="font-size:12px;color:#555;margin:0 0 10px;text-align:left">Ordered by <strong>First-Expired, First-Out (FEFO)</strong>. Earliest expiring lots are consumed first on event confirmation and disposal.</p>'
+          + lossBanner
           + '<div style="max-height:320px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;text-align:left">'
-          + '<thead><tr style="background:#faf7f2"><th style="padding:6px;border:1px solid #ddd">Batch Code</th><th style="padding:6px;border:1px solid #ddd">Remaining</th><th style="padding:6px;border:1px solid #ddd">Expiry Date</th><th style="padding:6px;border:1px solid #ddd">Unit Cost</th><th style="padding:6px;border:1px solid #ddd">Supplier</th><th style="padding:6px;border:1px solid #ddd">Status</th></tr></thead>'
+          + '<thead><tr style="background:#faf7f2"><th style="padding:6px;border:1px solid #ddd">Batch Code</th><th style="padding:6px;border:1px solid #ddd">Remaining</th><th style="padding:6px;border:1px solid #ddd">Expiry Date</th><th style="padding:6px;border:1px solid #ddd">Unit Cost</th><th style="padding:6px;border:1px solid #ddd">Expired Loss</th><th style="padding:6px;border:1px solid #ddd">Status / Action</th></tr></thead>'
           + '<tbody>' + rowsHtml + '</tbody></table></div>',
+        didOpen: function (popup) {
+          popup.querySelectorAll('[data-dispose-batch]').forEach(function (btn) {
+            btn.addEventListener('click', async function () {
+              const bid = Number(btn.getAttribute('data-dispose-batch'));
+              const dq = Math.max(1, Number(btn.getAttribute('data-dispose-qty')) || 1);
+              window.Swal.close();
+              try {
+                const dr = await fetch(apiBase() + '/inventory/' + encodeURIComponent(item.dbId) + '/dispose', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ quantity: dq, batchId: bid, reason: 'Expired FEFO lot disposed' })
+                });
+                const dout = await dr.json().catch(function () { return {}; });
+                if (!dr.ok) {
+                  if (window.notify) window.notify(dout.error || 'Could not dispose lot.', '❌');
+                  return;
+                }
+                if (typeof window.syncInventoryFromAPI === 'function') await window.syncInventoryFromAPI();
+                if (typeof window.renderInventory === 'function') window.renderInventory();
+                if (window.notify) window.notify(dout.message || 'Expired lot disposed!', '✅');
+              } catch (err) {
+                if (window.notify) window.notify('Could not reach the server.', '❌');
+              }
+            });
+          });
+        },
         confirmButtonText: 'Close',
         confirmButtonColor: '#8d6a36'
       });

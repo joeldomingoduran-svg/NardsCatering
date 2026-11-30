@@ -629,7 +629,7 @@ exports.createBooking = async (req, res) => {
         }
       } catch (pkgCheckErr) {}
 
-      // Validate customer main course + dessert selections using each dish's 50-pax base price scaled to package pax.
+      // Validate customer main course + dessert selections using each dish's 10 kg per dish price.
       const mainLimit = Math.max(0, Number(pkgRows[0].main_course_limit) || 0);
       const dessertLimit = Math.max(0, Number(pkgRows[0].dessert_limit) || 0);
       const pkgPax = Number(pkgRows[0].max_guests) || Number(pkgRows[0].min_guests) || 50;
@@ -729,12 +729,11 @@ exports.createBooking = async (req, res) => {
         const extraMains = mainLimit > 0 ? chosenMains.slice(mainLimit) : [];
         const extraItems = [...extraMains, ...extraDesserts].map((dishName) => {
           const baseDishPrice = dishPriceByName.has(dishName) ? dishPriceByName.get(dishName) : 2000;
-          const scaledPrice = Math.round(baseDishPrice * paxScale);
-          return { name: dishName, price: scaledPrice };
+          return { name: dishName, price: Math.round(baseDishPrice) };
         });
         extraMenuCost = extraItems.reduce((sum, item) => sum + item.price, 0);
         if (extraItems.length) {
-          extraMenuSummary = `Extra menu (${pkgPax} pax): ${extraItems.map((it) => `${it.name} (+₱${it.price.toLocaleString('en-PH')})`).join(', ')}`;
+          extraMenuSummary = `Extra menu (10 kg/dish): ${extraItems.map((it) => `${it.name} (+₱${it.price.toLocaleString('en-PH')})`).join(', ')}`;
         }
         const availMainNames = Array.from(validMainNames).filter((name) => (missingByDishId.get(dishIdByName.get(name)) || []).length === 0);
         const storedMains = mainLimit > 0 ? chosenMains : (chosenMains.length ? chosenMains : availMainNames);

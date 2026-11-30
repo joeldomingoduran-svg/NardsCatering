@@ -139,10 +139,8 @@ exports.createPackage = async (req, res) => {
     }
     const courseLimit = Math.max(0, Math.trunc(Number(main_course_limit) || 0));
     const dessertLimit = Math.max(0, Math.trunc(Number(dessert_limit) || 0));
-    if (Number(max_guests) > 0 && Number(max_guests) < Number(min_guests || 0)) {
-      await conn.rollback();
-      return res.status(400).json({ error: 'Maximum guests cannot be less than minimum guests.' });
-    }
+    const safeMinGuests = Math.max(0, Math.trunc(Number(min_guests) || 0));
+    const safeMaxGuests = Math.max(0, Math.trunc(Number(max_guests) || 0));
     const [existing] = await conn.query(
       'SELECT id FROM Packages WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) LIMIT 1',
       [name]
@@ -215,10 +213,8 @@ exports.updatePackage = async (req, res) => {
     }
     const courseLimit = Math.max(0, Math.trunc(Number(main_course_limit) || 0));
     const dessertLimit = Math.max(0, Math.trunc(Number(dessert_limit) || 0));
-    if (Number(max_guests) > 0 && Number(max_guests) < Number(min_guests || 0)) {
-      await conn.rollback();
-      return res.status(400).json({ error: 'Maximum guests cannot be less than minimum guests.' });
-    }
+    const safeMinGuests = Math.max(0, Math.trunc(Number(min_guests) || 0));
+    const safeMaxGuests = Math.max(0, Math.trunc(Number(max_guests) || 0));
     const [existing] = await conn.query(
       'SELECT id FROM Packages WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) AND id<>? LIMIT 1',
       [name, req.params.id]

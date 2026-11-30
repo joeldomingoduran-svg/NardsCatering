@@ -570,76 +570,139 @@ async function seedNardsDishPricesAndPax() {
   if (typeof pool.connect !== 'function') return;
   const SEED_KEY = 'nardsDishPricesAndPax_2026_11_v1';
   const [done] = await pool.query('SELECT settingKey FROM Settings WHERE settingKey = ? LIMIT 1', [SEED_KEY]);
-  if (done.length) return;
+  if (!done.length) {
+    // 10 kg batch prices per dish (researched PH 2026 wet market + catering tray rates).
+    const DISH_PRICES_10_KG = {
+      'Cordon Blue': 3200,
+      'Chicken Fillet': 2600,
+      'Chicken Caldereta': 2800,
+      'Chicken Teriyaki': 2800,
+      'Chicken Pastel': 2900,
+      'Chicken Buffalo': 2800,
+      'Chicken Hamonado': 2800,
+      'Chicken Pininyahan': 2800,
+      'Chopsuey': 2000,
+      'Mix Veg': 1800,
+      'Lumpia Sariwa': 2200,
+      'Lumpiang Hubad (Sariwa)': 2000,
+      'Laing Special': 2200,
+      'Mix Veg with Butter': 2000,
+      'Pork Menudo': 3000,
+      'Pork Caldereta': 3100,
+      'Pork Teriyaki': 3000,
+      'Pork Mechado': 3100,
+      'Pork w/ Mushroom': 3000,
+      'Pork w/ Broccoli': 3000,
+      'Pork Hamonado': 3000,
+      'Pork w/ Oyster Sauce w/ Pugo': 3200,
+      'Spare Ribs w/ BBQ Sauce': 3400,
+      'Pork BBQ': 2900,
+      'Fish Fillet w/ Sweet & Sour Sauce': 2800,
+      'Pinaputok na Tilapia': 2600,
+      'Fish Fillet': 2600,
+      'Mix Seafoods w/ Butter': 3800,
+      'Buko Pandan': 1800,
+      'Mango Tapioca': 2000,
+      'Coffee Jelly': 1700,
+      'Fruit Salad': 2200,
+      'Graham': 2000
+    };
 
-  // Estimated 50-pax add-on prices per dish (scales proportionally for 75, 100, 125 pax).
-  const DISH_PRICES_50_PAX = {
-    'Cordon Blue': 2800,
-    'Chicken Fillet': 2200,
-    'Chicken Caldereta': 2400,
-    'Chicken Teriyaki': 2400,
-    'Chicken Pastel': 2500,
-    'Chicken Buffalo': 2400,
-    'Chicken Hamonado': 2500,
-    'Chicken Pininyahan': 2400,
-    'Chopsuey': 1800,
-    'Mix Veg': 1600,
-    'Lumpia Sariwa': 1900,
-    'Lumpiang Hubad (Sariwa)': 1800,
-    'Laing Special': 1900,
-    'Mix Veg with Butter': 1800,
-    'Pork Menudo': 2600,
-    'Pork Caldereta': 2700,
-    'Pork Teriyaki': 2600,
-    'Pork Mechado': 2700,
-    'Pork w/ Mushroom': 2600,
-    'Pork w/ Broccoli': 2600,
-    'Pork Hamonado': 2600,
-    'Pork w/ Oyster Sauce w/ Pugo': 2800,
-    'Spare Ribs w/ BBQ Sauce': 3000,
-    'Pork BBQ': 2500,
-    'Fish Fillet w/ Sweet & Sour Sauce': 2500,
-    'Pinaputok na Tilapia': 2400,
-    'Fish Fillet': 2300,
-    'Mix Seafoods w/ Butter': 3200,
-    'Buko Pandan': 1600,
-    'Mango Tapioca': 1700,
-    'Coffee Jelly': 1500
-  };
+    const PACKAGE_PAX = {
+      'Package A': 50,
+      'Package B': 75,
+      'Package C': 100,
+      'Package D': 125
+    };
 
-  const PACKAGE_PAX = {
-    'Package A': 50,
-    'Package B': 75,
-    'Package C': 100,
-    'Package D': 125
-  };
-
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
-    for (const [pkgName, pax] of Object.entries(PACKAGE_PAX)) {
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      for (const [pkgName, pax] of Object.entries(PACKAGE_PAX)) {
+        await conn.query(
+          'UPDATE Packages SET max_guests = ? WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))',
+          [pax, pkgName]
+        );
+      }
+      const [dishRows] = await conn.query('SELECT id, name FROM Dishes');
+      for (const d of dishRows) {
+        const price = DISH_PRICES_10_KG[String(d.name || '').trim()];
+        if (price != null) {
+          await conn.query('UPDATE Dishes SET price = ? WHERE id = ?', [price, d.id]);
+        }
+      }
       await conn.query(
-        'UPDATE Packages SET max_guests = ? WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))',
-        [pax, pkgName]
+        "INSERT INTO Settings (settingKey, settingValue) VALUES (?, 'done') ON CONFLICT (settingKey) DO UPDATE SET settingValue = 'done'",
+        [SEED_KEY]
       );
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+    } finally {
+      conn.release();
     }
-    const [dishRows] = await conn.query('SELECT id, name FROM Dishes');
-    for (const d of dishRows) {
-      const price = DISH_PRICES_50_PAX[String(d.name || '').trim()];
+  }
+
+  // Upgrade existing live databases from 50-pax dish pricing to 10 kg per dish pricing once.
+  const TEN_KG_KEY = 'nardsDishPrices10Kg_2026_12_v1';
+  const [tenKgDone] = await pool.query('SELECT settingKey FROM Settings WHERE settingKey = ? LIMIT 1', [TEN_KG_KEY]);
+  if (tenKgDone.length) return;
+
+  const DISH_PRICES_10_KG_MIG = {
+    'Cordon Blue': 3200,
+    'Chicken Fillet': 2600,
+    'Chicken Caldereta': 2800,
+    'Chicken Teriyaki': 2800,
+    'Chicken Pastel': 2900,
+    'Chicken Buffalo': 2800,
+    'Chicken Hamonado': 2800,
+    'Chicken Pininyahan': 2800,
+    'Chopsuey': 2000,
+    'Mix Veg': 1800,
+    'Lumpia Sariwa': 2200,
+    'Lumpiang Hubad (Sariwa)': 2000,
+    'Laing Special': 2200,
+    'Mix Veg with Butter': 2000,
+    'Pork Menudo': 3000,
+    'Pork Caldereta': 3100,
+    'Pork Teriyaki': 3000,
+    'Pork Mechado': 3100,
+    'Pork w/ Mushroom': 3000,
+    'Pork w/ Broccoli': 3000,
+    'Pork Hamonado': 3000,
+    'Pork w/ Oyster Sauce w/ Pugo': 3200,
+    'Spare Ribs w/ BBQ Sauce': 3400,
+    'Pork BBQ': 2900,
+    'Fish Fillet w/ Sweet & Sour Sauce': 2800,
+    'Pinaputok na Tilapia': 2600,
+    'Fish Fillet': 2600,
+    'Mix Seafoods w/ Butter': 3800,
+    'Buko Pandan': 1800,
+    'Mango Tapioca': 2000,
+    'Coffee Jelly': 1700,
+    'Fruit Salad': 2200,
+    'Graham': 2000
+  };
+  const conn10 = await pool.getConnection();
+  try {
+    await conn10.beginTransaction();
+    const [dishRows10] = await conn10.query('SELECT id, name FROM Dishes');
+    for (const d of dishRows10) {
+      const price = DISH_PRICES_10_KG_MIG[String(d.name || '').trim()];
       if (price != null) {
-        await conn.query('UPDATE Dishes SET price = ? WHERE id = ?', [price, d.id]);
+        await conn10.query('UPDATE Dishes SET price = ? WHERE id = ?', [price, d.id]);
       }
     }
-    await conn.query(
+    await conn10.query(
       "INSERT INTO Settings (settingKey, settingValue) VALUES (?, 'done') ON CONFLICT (settingKey) DO UPDATE SET settingValue = 'done'",
-      [SEED_KEY]
+      [TEN_KG_KEY]
     );
-    await conn.commit();
+    await conn10.commit();
   } catch (err) {
-    await conn.rollback();
+    await conn10.rollback();
     console.error('seedNardsDishPricesAndPax error:', err.message);
   } finally {
-    conn.release();
+    conn10.release();
   }
 }
 
@@ -650,8 +713,8 @@ async function seedNardsDessertsAndPackageRules() {
   if (done.length) return;
 
   const NEW_DESSERTS = [
-    { name: 'Fruit Salad', category: 'Dessert', price: 1900 },
-    { name: 'Graham', category: 'Dessert', price: 1800 }
+    { name: 'Fruit Salad', category: 'Dessert', price: 2200 },
+    { name: 'Graham', category: 'Dessert', price: 2000 }
   ];
 
   const PKG_RULES = [

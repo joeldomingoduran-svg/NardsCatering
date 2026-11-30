@@ -339,20 +339,17 @@
   function renderMenuAddonCheckboxes() {
     var listEl = $('bk-addon-list');
     if (!listEl) return;
-    var pkg = selectedPackage();
-    var basePax = pkg ? (Number(pkg.max_guests || pkg.maxGuests || pkg.min_guests || pkg.minGuests || 50) || 50) : 50;
-    var scale = basePax > 0 ? (basePax / 50) : 1;
     var prevChecked = new Set(Array.from(listEl.querySelectorAll('input[type="checkbox"]:checked')).map(function (c) { return c.value; }));
     if (!addonDishes.length) {
       listEl.innerHTML = '<small style="color:var(--text-muted)">No menu dishes loaded.</small>';
       return;
     }
-    listEl.innerHTML = '<div style="font-size:11.5px;color:#65523b;margin-bottom:6px">Prices scaled for <strong>' + basePax + ' pax</strong> (' + scale + 'x base 50-pax price):</div>' +
+    listEl.innerHTML = '<div style="font-size:11.5px;color:#65523b;margin-bottom:6px">Add-on pricing per <strong>10 kg dish</strong> batch:</div>' +
       addonDishes.map(function (d) {
-        var est = Math.round((Number(d.price != null ? d.price : 2000) || 0) * scale);
+        var est = Math.round(Number(d.price != null ? d.price : 2000) || 0);
         var chk = prevChecked.has(String(d.name)) ? ' checked' : '';
         return '<label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border:1px solid #ece0c8;border-radius:6px;margin-bottom:4px;font-size:12.5px;cursor:pointer">' +
-          '<span><input type="checkbox" value="' + String(d.name).replace(/"/g, '&quot;') + '" data-est="' + est + '"' + chk + '> ' + String(d.name) + ' <small style="color:#77664e">(' + String(d.category) + ')</small></span>' +
+          '<span><input type="checkbox" value="' + String(d.name).replace(/"/g, '&quot;') + '" data-est="' + est + '"' + chk + '> ' + String(d.name) + ' <small style="color:#77664e">(' + String(d.category) + ' &middot; 10 kg)</small></span>' +
           '<strong style="color:#76501c">+₱' + est.toLocaleString('en-PH') + '</strong></label>';
       }).join('');
     listEl.querySelectorAll('input[type="checkbox"]').forEach(function (cb) {

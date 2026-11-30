@@ -76,7 +76,7 @@ exports.createDish = async (req, res) => {
         targetType: 'dish',
         itemName: name,
         payload: { name, category: category || 'Main Course', price: parsedPrice },
-        summary: `Add dish "${name}" (${category || 'Main Course'} · ₱${parsedPrice.toLocaleString('en-PH')} / 50 pax)`,
+        summary: `Add dish "${name}" (${category || 'Main Course'} · ₱${parsedPrice.toLocaleString('en-PH')} / 10 kg)`,
         user: req.user
       });
       await notify('approval', 'Dish Approval Required', `${req.user.username} requested to add dish "${name}".`, ['admin'], 'dishes');
@@ -113,7 +113,7 @@ exports.updateDish = async (req, res) => {
         targetId: curRows[0].id,
         itemName: name,
         payload: { name, category: category || 'Main Course', price: parsedPrice },
-        summary: `Update dish "${name}" (${category || 'Main Course'} · ₱${parsedPrice.toLocaleString('en-PH')} / 50 pax)`,
+        summary: `Update dish "${name}" (${category || 'Main Course'} · ₱${parsedPrice.toLocaleString('en-PH')} / 10 kg)`,
         user: req.user
       });
       await notify('approval', 'Dish Approval Required', `${req.user.username} requested to update dish "${name}".`, ['admin'], 'dishes');

@@ -699,3 +699,56 @@ test('getBookingPrintDocs returns itemized Contract/Invoice for customer and sca
   assert.equal(mgrRes.payload.pullList.aggregatedIngredients[0].pullQty, 5);
   assert.equal(mgrRes.payload.pullList.crew[0].name, 'Chef Juan');
 });
+
+test('Admin bookings renders View, Accept, and Cancel actions; expired inventory losses compute accurately; 10kg dish pricing & no min-pax', () => {
+  const adminHtml = read('Admin/Admin.html');
+  assert.match(adminHtml, /showConfirmation\(data\.bookings\[\$\{realIdx\}\]\)/);
+  assert.match(adminHtml, /adminHandleBookingDecision\('\$\{auditEscape\(b\.id\)\}', 'confirmed'\)/);
+  assert.match(adminHtml, /adminHandleBookingDecision\('\$\{auditEscape\(b\.id\)\}', 'cancelled'\)/);
+  assert.match(adminHtml, /Cancel Booking/);
+  assert.doesNotMatch(adminHtml, /id="mn-min"/);
+  assert.doesNotMatch(adminHtml, /50 pax/);
+  assert.match(adminHtml, /Price per 10 kg/);
+
+  const dbCode = read('Backend/Model/db.js');
+  assert.match(dbCode, /'Pork Hamonado': 3000/);
+  assert.match(dbCode, /nardsDishPrices10Kg_2026_12_v1/);
+
+  // Test computeExpiredInventoryLosses + clickable FEFO badge in operations-extras.js
+  const opsCode = read('Admin/operations-extras.js');
+  assert.match(opsCode, /onclick="window\.openInventoryBatchesModal\(/);
+  const ctx = {
+    window: {},
+    document: { getElementById: () => null, querySelector: () => null, createElement: () => ({ style: {}, className: '', addEventListener() {} }), body: { appendChild() {} } },
+    sessionStorage: { getItem: () => null },
+    Date, Math, Number, String, Array, Object, Set, Map, JSON
+  };
+  vm.runInNewContext(opsCode, ctx);
+  const losses = ctx.window.computeExpiredInventoryLosses([
+    {
+      name: 'Chicken Breast',
+      unit: 'kg',
+      isPerishable: true,
+      stock: 25,
+      costPerUnit: 200,
+      batches: [
+        { batch_code: 'LOT-OLD', qty_remaining: 5, unit_cost: 180, expiry_date: '2020-01-01' },
+        { batch_code: 'LOT-NEW', qty_remaining: 20, unit_cost: 210, expiry_date: '2099-12-31' },
+        { batch_code: 'LOT-EMPTY', qty_remaining: 0, unit_cost: 180, expiry_date: '2020-01-01' }
+      ]
+    },
+    {
+      name: 'Fresh Milk',
+      unit: 'L',
+      isPerishable: true,
+      stock: 3,
+      costPerUnit: 95,
+      expiryDate: '2020-05-01',
+      batches: []
+    }
+  ]);
+  assert.equal(losses.expiredItemCount, 2);
+  assert.equal(losses.totalExpiredUnits, 8);
+  // 5 * 180 (900) + 3 * 95 (285) = 1185
+  assert.equal(losses.totalLossAmount, 1185);
+});

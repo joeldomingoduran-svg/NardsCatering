@@ -932,9 +932,8 @@ function getDishBasePrice(dishName) {
   return Number.isFinite(num) && num >= 0 ? num : EXTRA_MENU_RATE;
 }
 
-function getScaledDishPrice(dishName, basePax) {
-  const pax = Number(basePax) > 0 ? Number(basePax) : 50;
-  return Math.round(getDishBasePrice(dishName) * (pax / 50));
+function getScaledDishPrice(dishName) {
+  return Math.round(getDishBasePrice(dishName));
 }
 
 function selectCustomerPackage(pkgName) {
@@ -1157,8 +1156,8 @@ function renderCustomerMenuPicker() {
   box.innerHTML = `
     <div class="menu-picker-head">
       <div>
-        <strong>${limit > 0 ? `Select Your Preferred Main Courses (${limit} included in ${escHtml(opt.value)} &middot; ${basePax} pax)` : `${escHtml(opt.value)} (${basePax} pax) — Menu Included`}</strong><br>
-        <small style="color:#65523b">${limit > 0 ? `Select your ${limit} included main courses. Need more than ${limit}? Click <strong>Want to add more?</strong> after selecting ${limit} to see per-dish add-on prices for ${basePax} pax.` : `All main courses &amp; desserts are included in ${escHtml(opt.value)}.`}</small>
+        <strong>${limit > 0 ? `Select Your Preferred Main Courses (${limit} included in ${escHtml(opt.value)})` : `${escHtml(opt.value)} — Menu Included`}</strong><br>
+        <small style="color:#65523b">${limit > 0 ? `Select your ${limit} included main courses. Need more than ${limit}? Click <strong>Want to add more?</strong> after selecting ${limit} to see per-dish prices (10 kg per dish).` : `All main courses &amp; desserts are included in ${escHtml(opt.value)}.`}</small>
       </div>
       ${limit > 0 ? `<span id="menu-picker-counter" style="font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;background:#f4e6cc;color:#76501c">0 / ${limit} selected</span>` : `<span style="font-size:12px;font-weight:700;color:#1e6b34;background:#e6f4ea;padding:3px 10px;border-radius:999px">All Included</span>`}
     </div>
@@ -1256,13 +1255,13 @@ function updateMenuPickerCounter() {
     if (limit > 0 && ordered.length >= limit && !extraMenusUnlocked) {
       addMoreBar.style.display = 'flex';
       addMoreBar.innerHTML = `
-        <span style="font-size:12.5px;color:#5a4300">You have selected all <strong>${limit}</strong> included main courses for <strong>${escHtml(opt.value)}</strong> (${basePax} pax).</span>
+        <span style="font-size:12.5px;color:#5a4300">You have selected all <strong>${limit}</strong> included main courses for <strong>${escHtml(opt.value)}</strong>.</span>
         <button type="button" class="menu-add-more-btn" onclick="unlockExtraMenus()">+ Want to add more?</button>`;
     } else if (limit > 0 && extraMenusUnlocked) {
       addMoreBar.style.display = 'flex';
       addMoreBar.innerHTML = extraList.length > 0
-        ? `<span style="font-size:12.5px;color:#92400e"><strong>Additional Main Courses (${basePax} pax):</strong> ${extraList.map(n => `${escHtml(n)} (+&#8369;${getScaledDishPrice(n, basePax).toLocaleString('en-PH')})`).join(', ')} = <strong>+&#8369;${extraMainCost.toLocaleString('en-PH')}</strong></span>`
-        : `<span style="font-size:12.5px;color:#1e6b34"><strong>Additional Menu Mode Active (${basePax} pax):</strong> Dish add-on prices are shown below. Check any extra main course to add it to your total.</span>`;
+        ? `<span style="font-size:12.5px;color:#92400e"><strong>Additional Main Courses (10 kg per dish):</strong> ${extraList.map(n => `${escHtml(n)} (+&#8369;${getScaledDishPrice(n, basePax).toLocaleString('en-PH')})`).join(', ')} = <strong>+&#8369;${extraMainCost.toLocaleString('en-PH')}</strong></span>`
+        : `<span style="font-size:12.5px;color:#1e6b34"><strong>Additional Menu Mode Active (10 kg per dish):</strong> Dish prices per 10 kg batch are shown below. Check any extra main course to add it to your total.</span>`;
     } else {
       addMoreBar.style.display = 'none';
       addMoreBar.innerHTML = '';
@@ -1328,8 +1327,8 @@ function updateMenuPickerCounter() {
       } else if (extraDessertsUnlocked) {
         dAddMoreBar.style.display = 'flex';
         dAddMoreBar.innerHTML = extraDesserts.length > 0
-          ? `<span style="font-size:12.5px;color:#92400e"><strong>Additional Desserts (${basePax} pax):</strong> ${extraDesserts.map(n => `${escHtml(n)} (+&#8369;${getScaledDishPrice(n, basePax).toLocaleString('en-PH')})`).join(', ')} = <strong>+&#8369;${extraDesCost.toLocaleString('en-PH')}</strong></span>`
-          : `<span style="font-size:12.5px;color:#1e6b34"><strong>Additional Dessert Mode Active (${basePax} pax):</strong> Extra dessert prices are shown above. Check any extra dessert to add it.</span>`;
+          ? `<span style="font-size:12.5px;color:#92400e"><strong>Additional Desserts (10 kg per dish):</strong> ${extraDesserts.map(n => `${escHtml(n)} (+&#8369;${getScaledDishPrice(n, basePax).toLocaleString('en-PH')})`).join(', ')} = <strong>+&#8369;${extraDesCost.toLocaleString('en-PH')}</strong></span>`
+          : `<span style="font-size:12.5px;color:#1e6b34"><strong>Additional Dessert Mode Active (10 kg per dish):</strong> Dish prices per 10 kg batch are shown above. Check any extra dessert to add it.</span>`;
       } else {
         dAddMoreBar.style.display = 'none';
         dAddMoreBar.innerHTML = '';

@@ -239,7 +239,7 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Dish Name</th><th>Category</th><th>Add-On Price (50 pax)</th><th>Actions</th></tr>
+              <tr><th>Dish Name</th><th>Category</th><th>Price per 10 kg</th><th>Actions</th></tr>
             </thead>
             <tbody id="dishes-tbody"></tbody>
           </table>
@@ -248,7 +248,7 @@
       <div class="card" id="dishes-archive-section" style="display:none;margin-top:16px">
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Dish Name</th><th>Category</th><th>Add-On Price (50 pax)</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Dish Name</th><th>Category</th><th>Price per 10 kg</th><th>Actions</th></tr></thead>
             <tbody id="dishes-archive-tbody"></tbody>
           </table>
         </div>
@@ -603,9 +603,8 @@
     <div class="form-grid">
       <div class="form-group full"><label>Package Name *</label><input id="mn-name" type="text" placeholder="e.g. Gold Package"></div>
       <div class="form-group"><label>Price for Package (₱) *</label><input id="mn-price" type="number" min="0" placeholder="25000"></div>
-      <div class="form-group"><label>Min. Guests</label><input id="mn-min" type="number" min="0" placeholder="0"></div>
-      <div class="form-group"><label>Max. Guests (0 for no limit)</label><input id="mn-max" type="number" min="0" placeholder="100"></div>
-      <div class="form-group"><label>Main Courses Included (0 = All)</label><input id="mn-limit" type="number" min="0" placeholder="e.g. 3, 5, 8"></div>
+      <div class="form-group"><label>Base / Max. Guests (0 for no limit)</label><input id="mn-max" type="number" min="0" placeholder="100"></div>
+      <div class="form-group full"><label>Main Courses Included (0 = All)</label><input id="mn-limit" type="number" min="0" placeholder="e.g. 3, 5, 8"></div>
     </div>
 
     
@@ -708,7 +707,7 @@
           <option value="Other">Other</option>
         </select>
       </div>
-      <div class="form-group full"><label>Additional Menu Price (50 pax, &#8369;) *</label><input id="dsh-price" type="number" min="0" step="50" placeholder="e.g. 2500"></div>
+      <div class="form-group full"><label>Price per 10 kg (&#8369;) *</label><input id="dsh-price" type="number" min="0" step="50" placeholder="e.g. 3000"></div>
     </div>
     <div class="modal-actions">
       <button class="btn btn-outline" onclick="closeModal('dish-modal')">Cancel</button>
@@ -1508,7 +1507,6 @@ async function openMenuModal(packageId) {
   document.getElementById('mn-modal-title').textContent = packageId ? 'Edit Menu Package' : 'Add Menu Package';
   document.getElementById('mn-name').value  = '';
   document.getElementById('mn-price').value = '';
-  document.getElementById('mn-min').value   = '';
   document.getElementById('mn-max').value   = '';
   const limitEl = document.getElementById('mn-limit');
   if (limitEl) limitEl.value = '';
@@ -1526,7 +1524,6 @@ async function openMenuModal(packageId) {
       const pkg = await res.json();
       document.getElementById('mn-name').value  = pkg.name;
       document.getElementById('mn-price').value = pkg.price;
-      document.getElementById('mn-min').value   = pkg.min_guests;
       document.getElementById('mn-max').value   = pkg.max_guests || 0;
       if (limitEl) limitEl.value = pkg.main_course_limit || 0;
       (pkg.assets   || []).forEach(a => addAssetRow(a.asset_id, a.qty_required));
@@ -1798,9 +1795,7 @@ async function saveIngredient() {
 async function saveMenu() {
   const name      = document.getElementById('mn-name').value.trim();
   const price     = document.getElementById('mn-price').value;
-  const minGuests = document.getElementById('mn-min').value;
   const maxGuests = document.getElementById('mn-max').value;
-  if (maxGuests && Number(maxGuests) > 0 && Number(maxGuests) < Number(minGuests || 0)) { notify('Max. guests cannot be lower than min. guests.', '⚠️'); return; }
   if (!name || !price) { notify('Fill required fields', '⚠️'); return; }
   const duplicate = packagesList.find(pkg => pkg.id !== editPackageId
     && String(pkg.name || '').trim().toLowerCase() === name.toLowerCase());
@@ -1828,7 +1823,7 @@ async function saveMenu() {
     if (name) freebies.push({ name });
   }
   const mainCourseLimit = Math.max(0, parseInt(document.getElementById('mn-limit')?.value, 10) || 0);
-  const body = { name, price: parseFloat(price), min_guests: parseInt(minGuests) || 0, max_guests: parseInt(maxGuests) || 0, main_course_limit: mainCourseLimit, assets, dishes, freebies };
+  const body = { name, price: parseFloat(price), min_guests: 0, max_guests: parseInt(maxGuests) || 0, main_course_limit: mainCourseLimit, assets, dishes, freebies };
   try {
     const url    = editPackageId ? `${API}/packages/${editPackageId}` : `${API}/packages`;
     const method = editPackageId ? 'PUT' : 'POST';
@@ -2263,7 +2258,7 @@ async function renderMenuCards() {
             </div>
             <div style="font-family:'Cormorant Garamond',serif;font-size:24px;font-weight:700;color:var(--gold-dark);margin-bottom:4px;padding-right:260px">${p.name}</div>
             <div style="font-size:28px;font-weight:700;color:var(--dark);margin-bottom:4px">₱${Number(p.price).toLocaleString('en-PH')}</div>
-            <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px">Min. ${p.min_guests} guests &middot; ${p.max_guests ? `Max. ${p.max_guests} guests` : `No guest limit`}</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px">${p.max_guests ? `Base / Max. ${p.max_guests} guests` : `Flexible guest count`}</div>
             <div class="divider"></div>
             <div style="margin-top:10px">
               <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-muted);margin-bottom:6px">Assets</div>
@@ -3350,7 +3345,7 @@ async function renderDishes(refresh = true) {
         return `<tr>
         <td><strong>${auditEscape(d.name)}</strong></td>
         <td><span class="badge badge-info" style="font-size:11px">${auditEscape(d.category)}</span></td>
-        <td><strong>&#8369;${dPrice.toLocaleString('en-PH')}</strong> <small style="color:var(--text-muted)">(50 pax)</small></td>
+        <td><strong>&#8369;${dPrice.toLocaleString('en-PH')}</strong> <small style="color:var(--text-muted)">(10 kg)</small></td>
         <td><div style="display:flex;gap:6px">
           ${dishArchiveView
             ? `<button class="btn btn-success btn-sm" onclick="restoreDish(${d.id})">Restore</button>`

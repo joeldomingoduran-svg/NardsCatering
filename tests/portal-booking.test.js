@@ -20,7 +20,7 @@ for (const portal of portals) {
   test(`${portal}: package modal opens with the guest limit field`, async () => {
     const html = read(portal);
     const elements = {};
-    for (const id of ['mn-modal-title', 'mn-name', 'mn-price', 'mn-min', 'mn-max', 'mn-assets-container', 'mn-dishes-container', 'mn-freebies-container']) {
+    for (const id of ['mn-modal-title', 'mn-name', 'mn-price', 'mn-max', 'mn-assets-container', 'mn-dishes-container', 'mn-freebies-container']) {
       assert.ok(html.includes(`id="${id}"`), `Missing ${id}`);
       elements[id] = { value: '', innerHTML: '', textContent: '' };
     }
@@ -45,7 +45,7 @@ for (const portal of portals) {
 
   test(`${portal}: package save includes the selected guest limit`, async () => {
     const html = read(portal);
-    const values = { 'mn-name': 'Gold', 'mn-price': '1000', 'mn-min': '25', 'mn-max': '100' };
+    const values = { 'mn-name': 'Gold', 'mn-price': '1000', 'mn-max': '100' };
     let request;
     let closed = false;
     const context = {
@@ -57,7 +57,7 @@ for (const portal of portals) {
     vm.runInNewContext(extract(html, 'async function saveMenu()'), context);
     await context.saveMenu();
     assert.equal(request.url, '/packages');
-    assert.equal(request.body.min_guests, 25);
+    assert.equal(request.body.min_guests, 0);
     assert.equal(request.body.max_guests, 100);
     assert.equal(closed, true);
   });
