@@ -1,5 +1,10 @@
-const { Pool } = require('pg');
+const { Pool, types } = require('pg');
 const { hashPassword } = require('./passwordUtils');
+
+// Preserve PostgreSQL DATE (OID 1082) as 'YYYY-MM-DD' instead of shifting timezones in JS Date serialization.
+if (types && typeof types.setTypeParser === 'function') {
+  types.setTypeParser(1082, (val) => val);
+}
 
 const rawUrl = process.env.DATABASE_URL;
 // Serverless instances are short-lived, so use Supabase's transaction pooler (6543) instead of session mode (5432).
@@ -36,10 +41,10 @@ const quotedIdentifiers = [
   'amountDue', 'gcashRef', 'paymentProof', 'paymentDeadline', 'eventTime',
   'paymentSecondsLeft', 'secondsLeft'
 ];
-const identifierPattern = new RegExp(`\\b(${quotedIdentifiers.join('|')})\\b`, 'g');
+const safeIdentifierPattern = new RegExp(`"[^"]*"|\\b(${quotedIdentifiers.join('|')})\\b`, 'g');
 
 function prepareQuery(text) {
-  let sql = text.replace(identifierPattern, '"$1"');
+  let sql = text.replace(safeIdentifierPattern, (match, id) => (id ? `"${id}"` : match));
   sql = sql
     .replace(/TIMESTAMPDIFF\s*\(\s*SECOND\s*,\s*NOW\(\)\s*,\s*("?[\w.]+"?)\s*\)/gi,
       'EXTRACT(EPOCH FROM ($1 - NOW()))::integer')
@@ -114,8 +119,8 @@ async function verifyConnection() {
 // Tables and columns added after the first release. Each step is skipped when it already exists, to avoid table locks.
 async function columnExists(table, column) {
   const [rows] = await pool.query(
-    'SELECT 1 FROM information_schema.columns WHERE table_schema = \'public\' AND table_name = ? AND column_name = ? LIMIT 1',
-    [table.toLowerCase(), column]
+    'SELECT 1 FROM information_schema.columns WHERE table_schema = \'public\' AND LOWER(table_name) = LOWER(?) AND LOWER(column_name) = LOWER(?) LIMIT 1',
+    [table, column]
   );
   return rows.length > 0;
 }
@@ -164,7 +169,7 @@ async function ensureExtraSchema() {
   }
   try {
     const [svCols] = await pool.query(
-      "SELECT data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'settings' AND column_name = 'settingvalue' LIMIT 1"
+      "SELECT data_type FROM information_schema.columns WHERE table_schema = 'public' AND LOWER(table_name) = 'settings' AND LOWER(column_name) = 'settingvalue' LIMIT 1"
     );
     if (svCols.length && svCols[0].data_type && svCols[0].data_type.toLowerCase() !== 'text') {
       await pool.query('ALTER TABLE "Settings" ALTER COLUMN "settingValue" TYPE text');
@@ -390,6 +395,9 @@ async function seedNardsMenuInventory() {
     { name: 'Mixed Seafood (Shrimp & Squid)', category: 'Seafood', unit: 'kg', quantity: 55, threshold: 12, good_level: 35, is_perishable: 1, expiry_date: '2026-12-07', cost_per_unit: 420, supplier: 'Navotas Fish Port' },
     // Vegetables (perishables + pantry)
     { name: 'Fresh Broccoli', category: 'Vegetables', unit: 'kg', quantity: 45, threshold: 10, good_level: 30, is_perishable: 1, expiry_date: '2026-12-06', cost_per_unit: 190, supplier: 'Baguio Veggies' },
+    { name: 'Carrots', category: 'Vegetables', unit: 'kg', quantity: 55, threshold: 12, good_level: 35, is_perishable: 1, expiry_date: '2026-12-12', cost_per_unit: 95, supplier: 'Baguio Veggies' },
+    { name: 'Onion', category: 'Vegetables', unit: 'kg', quantity: 60, threshold: 12, good_level: 35, is_perishable: 0, expiry_date: null, cost_per_unit: 120, supplier: 'Balintawak Market' },
+    { name: 'Garlic', category: 'Vegetables', unit: 'kg', quantity: 45, threshold: 10, good_level: 28, is_perishable: 0, expiry_date: null, cost_per_unit: 140, supplier: 'Balintawak Market' },
     { name: 'Cabbage & Baguio Beans', category: 'Vegetables', unit: 'kg', quantity: 50, threshold: 10, good_level: 30, is_perishable: 1, expiry_date: '2026-12-06', cost_per_unit: 115, supplier: 'Baguio Veggies' },
     { name: 'Mixed Vegetables (Corn, Peas, Carrots)', category: 'Vegetables', unit: 'kg', quantity: 60, threshold: 12, good_level: 36, is_perishable: 1, expiry_date: '2027-01-10', cost_per_unit: 140, supplier: 'Highland Harvest' },
     { name: 'Ripe Mango Cubes', category: 'Vegetables', unit: 'kg', quantity: 45, threshold: 10, good_level: 28, is_perishable: 1, expiry_date: '2026-12-07', cost_per_unit: 195, supplier: 'Guimaras Mango Supply' },
@@ -678,7 +686,7 @@ async function ensureAdminAccount() {
   await verifyConnection();
   // Avoid ALTER TABLE (takes a heavy lock) unless the column is actually missing.
   const [cols] = await pool.query(
-    "SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'staffusers' AND column_name = 'profileimage' LIMIT 1"
+    "SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND LOWER(table_name) = 'staffusers' AND LOWER(column_name) = 'profileimage' LIMIT 1"
   );
   if (!cols.length) {
     await pool.query('ALTER TABLE StaffUsers ADD COLUMN IF NOT EXISTS profileImage varchar(255)');

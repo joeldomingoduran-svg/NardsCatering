@@ -1223,7 +1223,9 @@ async function changeOwnPassword() {
   const currentPassword = document.getElementById('current-password').value;
   const newPassword = document.getElementById('new-password').value;
   const confirmPassword = document.getElementById('confirm-password').value;
-  if (!currentPassword || newPassword.length < 8 || !/[^A-Za-z0-9]/.test(newPassword)) return notify('Use a new password with at least 8 characters and one special character.', '⚠️');
+  if (!currentPassword || newPassword.length < 10 || !/[a-z]/.test(newPassword) || !/[A-Z]/.test(newPassword) || !/\d/.test(newPassword) || !/[^A-Za-z0-9]/.test(newPassword)) {
+    return notify('Use a new password with at least 10 characters, uppercase, lowercase, a number, and one special character.', '⚠️');
+  }
   if (newPassword !== confirmPassword) return notify('The new passwords do not match.', '⚠️');
   const confirmation = await Swal.fire({ icon: 'warning', title: 'Update administrator password?', text: 'You will need the new password on your next login.', showCancelButton: true, confirmButtonText: 'Yes, update password', cancelButtonText: 'Review', confirmButtonColor: '#3A2D1A' });
   if (!confirmation.isConfirmed) return;
@@ -2745,17 +2747,7 @@ async function deleteBooking(idx) {
   data.bookings.splice(idx, 1); saveData(); renderBookings(); notify('Booking deleted', '🗑️');
 }
 async function removeDashBooking(bookingId) {
-  if (!await confirmAction('Remove this booking from Recent Bookings?', {
-    text: 'This action cannot be undone.',
-    confirmButtonText: 'Remove'
-  })) return;
-  if (bookingId && bookingId.startsWith('DB-')) {
-    if (!data.deletedBookingIds.includes(bookingId)) data.deletedBookingIds.push(bookingId);
-    const dbId = bookingId.replace('DB-', '');
-    try { await fetch(`${API}/bookings/${dbId}`, { method: 'DELETE' }); } catch(e) {}
-  }
-  data.bookings = data.bookings.filter(b => b.id !== bookingId);
-  saveData(); notify('Booking removed', '🗑️');
+  notify('Administrators cannot delete bookings. Use Accept or Decline in Bookings instead.', '🔒');
 }
 async function deleteIngredient(idx) {
   if (!await confirmAction('Archive this ingredient?', {

@@ -10,10 +10,26 @@ const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY || 'sk_missing_ke
 
 const TERMS_VERSION = '2026-10-15';
 const MAX_EVENTS_PER_DAY = 2;
+const MIN_BOOKING_LEAD_DAYS = 3;
 const ADDITIONAL_GUEST_RATE = 350;
 const CAINTA_BASE_TRANSPORT_FEE = 500;
 const CAINTA_FREE_DISTANCE_KM = 20;
 const TRANSPORT_EXCESS_KM_RATE = 25;
+
+function manilaDateStr(offsetDays = 0) {
+  const todayManila = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+  const [y, m, d] = todayManila.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + offsetDays));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+function isValidIsoDate(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+  if (!m) return false;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
 
 function computePackageGuestPricing(pkgPriceRaw, basePaxRaw, customPaxRaw, addGuestsRaw) {
   const pkgPrice = Math.max(0, Number(pkgPriceRaw) || 0);
@@ -219,6 +235,10 @@ function validTime(value) {
 }
 
 exports.validateAddress = async (req, res) => {
+  const rawDist = req.body?.distanceKm;
+  if (rawDist !== undefined && rawDist !== null && String(rawDist).trim() !== '' && (!Number.isFinite(Number(rawDist)) || Number(rawDist) < 0)) {
+    return res.status(400).json({ valid: false, message: 'Enter a valid non-negative distance in kilometers.' });
+  }
   const check = validatePhilippineAddress(req.body?.address, {
     lat: req.body?.venueLat,
     lng: req.body?.venueLng
@@ -235,12 +255,31 @@ exports.validateAddress = async (req, res) => {
   res.json(feeMeta ? { ...check, ...feeMeta } : check);
 };
 
-exports.getAllBookings = async (req, res) => {
+exports.getCalendarBookings = async (req, res) => {
   try {
     await expireUnpaidBookings();
     const [rows] = await pool.query(
-      "SELECT *, GREATEST(TIMESTAMPDIFF(SECOND, NOW(), paymentDeadline), 0) AS paymentSecondsLeft FROM Bookings ORDER BY id DESC"
+      "SELECT id, eventType, guests, eventDate, eventTime, status, requestType, requestDecision FROM Bookings WHERE COALESCE(is_archived, 0) = 0 ORDER BY id DESC"
     );
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+exports.getAllBookings = async (req, res) => {
+  try {
+    await expireUnpaidBookings();
+    const isCustomer = req.user?.role === 'customer';
+    const customerEmail = isCustomer ? String(req.user.username || '').trim().toLowerCase() : '';
+    const [rows] = isCustomer
+      ? await pool.query(
+          "SELECT *, GREATEST(TIMESTAMPDIFF(SECOND, NOW(), paymentDeadline), 0) AS paymentSecondsLeft FROM Bookings WHERE LOWER(email) = ? ORDER BY id DESC",
+          [customerEmail]
+        )
+      : await pool.query(
+          "SELECT *, GREATEST(TIMESTAMPDIFF(SECOND, NOW(), paymentDeadline), 0) AS paymentSecondsLeft FROM Bookings ORDER BY id DESC"
+        );
     const teamByBooking = new Map();
     try {
       const [teamRows] = await pool.query(
@@ -313,6 +352,11 @@ exports.createBooking = async (req, res) => {
     });
     if (!addressCheck.valid) return res.status(400).json({ error: addressCheck.message });
     if (email && !isValidEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
+    if (!isValidIsoDate(eventDate)) return res.status(400).json({ error: 'Enter a valid event date (YYYY-MM-DD).' });
+    const earliestDateStr = manilaDateStr(MIN_BOOKING_LEAD_DAYS);
+    if (String(eventDate) < earliestDateStr) {
+      return res.status(400).json({ error: `Bookings require at least ${MIN_BOOKING_LEAD_DAYS} days advance notice. The earliest available date is ${earliestDateStr}.` });
+    }
     if (eventTime && !isWithinBusinessHours(eventTime)) {
       return res.status(400).json({ error: 'Event time must be within business hours (8:00 AM to 6:00 PM).' });
     }
@@ -348,12 +392,6 @@ exports.createBooking = async (req, res) => {
       }
       if (req.body.termsAccepted !== 'true') {
         return res.status(400).json({ error: 'Please accept the Terms and Conditions before submitting your booking.' });
-      }
-      const earliest = new Date();
-      earliest.setDate(earliest.getDate() + 4);
-      const earliestStr = `${earliest.getFullYear()}-${String(earliest.getMonth() + 1).padStart(2, '0')}-${String(earliest.getDate()).padStart(2, '0')}`;
-      if (String(eventDate) < earliestStr) {
-        return res.status(400).json({ error: `Bookings need at least 3 full days notice. The earliest available date is ${earliestStr}.` });
       }
       const [daySlots] = await pool.query(
         "SELECT COUNT(*) AS cnt FROM Bookings WHERE DATE(eventDate) = DATE(?) AND status = 'confirmed' AND COALESCE(is_archived, 0) = 0",
@@ -510,7 +548,8 @@ exports.createBooking = async (req, res) => {
         if (extraItems.length) {
           extraMenuSummary = `Extra menu (${pkgPax} pax): ${extraItems.map((it) => `${it.name} (+₱${it.price.toLocaleString('en-PH')})`).join(', ')}`;
         }
-        const storedMains = mainLimit > 0 ? chosenMains : (chosenMains.length ? chosenMains : Array.from(validMainNames));
+        const availMainNames = Array.from(validMainNames).filter((name) => (missingByDishId.get(dishIdByName.get(name)) || []).length === 0);
+        const storedMains = mainLimit > 0 ? chosenMains : (chosenMains.length ? chosenMains : availMainNames);
         selectedMenusText = JSON.stringify({ main: storedMains, desserts: finalDesserts, extraCount: extraItems.length, extraItems, extraCost: extraMenuCost });
         emailMenuSummary = `Main: ${storedMains.join(', ')} | Desserts: ${finalDesserts.join(', ')}${extraMenuCost > 0 ? ` (Extra +₱${extraMenuCost.toLocaleString('en-PH')})` : ''}`;
       } catch (e) {}
@@ -570,7 +609,7 @@ exports.createBooking = async (req, res) => {
       eventType,
       packageName: eventPackage,
       eventDate,
-      eventTime: validTime(eventTime) ? String(eventTime).slice(0, 5) : '',
+      eventTime: validTime(eventTime) ? validTime(eventTime).slice(0, 5) : '',
       guests: totalGuestsToStore || guests || 0,
       paymentOption: optionValue,
       amountDue,
@@ -690,19 +729,18 @@ exports.requestChange = async (req, res) => {
       const bookedDate = booking.eventDate instanceof Date
         ? `${booking.eventDate.getFullYear()}-${String(booking.eventDate.getMonth() + 1).padStart(2, '0')}-${String(booking.eventDate.getDate()).padStart(2, '0')}`
         : String(booking.eventDate || '').slice(0, 10);
-      const now = new Date();
-      const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const todayStr = manilaDateStr(0);
       if (bookedDate && bookedDate <= todayStr) {
         return res.status(400).json({ error: 'Rescheduling is not available on the day of the event.' });
       }
       newTime = String(req.body.newTime || '').trim();
-      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(newTime)) return res.status(400).json({ error: 'Choose your preferred new time.' });
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(newTime) || (typeof isWithinBusinessHours === 'function' && !isWithinBusinessHours(newTime))) {
+        return res.status(400).json({ error: 'Choose a valid new time within business hours (8:00 AM to 6:00 PM).' });
+      }
       newDate = String(req.body.newDate || '').trim();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate)) return res.status(400).json({ error: 'Choose your preferred new date.' });
-      const earliest = new Date();
-      earliest.setDate(earliest.getDate() + 4);
-      const earliestStr = `${earliest.getFullYear()}-${String(earliest.getMonth() + 1).padStart(2, '0')}-${String(earliest.getDate()).padStart(2, '0')}`;
-      if (newDate < earliestStr) return res.status(400).json({ error: `Bookings need at least 3 full days notice. The earliest valid new date is ${earliestStr}.` });
+      if (!isValidIsoDate(newDate)) return res.status(400).json({ error: 'Choose your preferred new date.' });
+      const earliestStr = manilaDateStr(MIN_BOOKING_LEAD_DAYS);
+      if (newDate < earliestStr) return res.status(400).json({ error: `Bookings require at least ${MIN_BOOKING_LEAD_DAYS} days advance notice. The earliest valid new date is ${earliestStr}.` });
     }
 
     await pool.query(
@@ -717,32 +755,73 @@ exports.requestChange = async (req, res) => {
   }
 };
 
-// Deduct (direction = -1) or restore (direction = +1) both Inventory ingredients and CateringAssets for a package.
-// Confirmation is allowed even when stock is insufficient; shortages are reported for immediate restocking.
-async function adjustPackageStocks(conn, packageName, direction, bookingId = null, actor = null) {
+// Deduct (direction = -1) or restore (direction = +1) Inventory ingredients (from chosen selected_menus or package recipes)
+// and CateringAssets (when not overridden by explicit deployed assets).
+async function adjustPackageStocks(conn, packageName, direction, bookingId = null, actor = null, options = {}) {
+  const skipAssets = Boolean(options && options.skipAssets);
+  let selectedNames = [];
+  if (options && options.selectedMenus) {
+    try {
+      const parsed = typeof options.selectedMenus === 'string' ? JSON.parse(options.selectedMenus) : options.selectedMenus;
+      if (parsed && typeof parsed === 'object') {
+        selectedNames = [...(Array.isArray(parsed.main) ? parsed.main : []), ...(Array.isArray(parsed.desserts) ? parsed.desserts : [])]
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+      }
+    } catch (e) {}
+  }
+
+  let invRows = [];
+  if (selectedNames.length) {
+    const uniqNames = [...new Set(selectedNames)];
+    const placeholders = uniqNames.map(() => '?').join(',');
+    try {
+      const [selInvRows] = await conn.query(
+        `SELECT di.inventory_id, i.name, i.quantity AS current_stock, CAST(SUM(di.qty_required) AS SIGNED) AS required_qty
+         FROM Dishes d
+         JOIN DishIngredients di ON di.dish_id = d.id
+         JOIN Inventory i ON i.id = di.inventory_id
+         WHERE d.name IN (${placeholders}) AND COALESCE(d.is_archived, 0) = 0
+         GROUP BY di.inventory_id, i.name, i.quantity`,
+        uniqNames
+      );
+      invRows = selInvRows || [];
+    } catch (e) {
+      invRows = [];
+    }
+  }
+
   const [pkgRows] = await conn.query(
     'SELECT id FROM Packages WHERE name = ? ORDER BY id DESC LIMIT 1',
     [packageName]
   );
-  if (!pkgRows.length) return { ok: true, changed: false, shortages: [] };
-  const pkgId = pkgRows[0].id;
+  if (!pkgRows.length && !invRows.length) return { ok: true, changed: false, shortages: [] };
+  const pkgId = pkgRows.length ? pkgRows[0].id : null;
 
-  const [invRows] = await conn.query(
-    `SELECT di.inventory_id, i.name, i.quantity AS current_stock, CAST(SUM(di.qty_required) AS SIGNED) AS required_qty
-     FROM (SELECT DISTINCT dish_id FROM PackageDishes WHERE package_id = ?) pd
-     JOIN DishIngredients di ON di.dish_id = pd.dish_id
-     JOIN Inventory i ON i.id = di.inventory_id
-     GROUP BY di.inventory_id, i.name, i.quantity`,
-    [pkgId]
-  );
-  const [assetRows] = await conn.query(
-    `SELECT pa.asset_id, a.name, a.quantity AS current_stock, CAST(SUM(pa.qty_required) AS SIGNED) AS required_qty
-     FROM PackageAssets pa
-     JOIN CateringAssets a ON a.id = pa.asset_id
-     WHERE pa.package_id = ?
-     GROUP BY pa.asset_id, a.name, a.quantity`,
-    [pkgId]
-  );
+  if (!invRows.length && pkgId) {
+    const [pkgInvRows] = await conn.query(
+      `SELECT di.inventory_id, i.name, i.quantity AS current_stock, CAST(SUM(di.qty_required) AS SIGNED) AS required_qty
+       FROM (SELECT DISTINCT dish_id FROM PackageDishes WHERE package_id = ?) pd
+       JOIN DishIngredients di ON di.dish_id = pd.dish_id
+       JOIN Inventory i ON i.id = di.inventory_id
+       GROUP BY di.inventory_id, i.name, i.quantity`,
+      [pkgId]
+    );
+    invRows = pkgInvRows || [];
+  }
+
+  let assetRows = [];
+  if (!skipAssets && pkgId) {
+    const [pkgAssetRows] = await conn.query(
+      `SELECT pa.asset_id, a.name, a.quantity AS current_stock, CAST(SUM(pa.qty_required) AS SIGNED) AS required_qty
+       FROM PackageAssets pa
+       JOIN CateringAssets a ON a.id = pa.asset_id
+       WHERE pa.package_id = ?
+       GROUP BY pa.asset_id, a.name, a.quantity`,
+      [pkgId]
+    );
+    assetRows = pkgAssetRows || [];
+  }
 
   const shortages = [];
   if (direction < 0) {
@@ -832,12 +911,55 @@ exports.resolveRequest = async (req, res) => {
     let stockRestored = false;
     if (decision === 'approved' && booking.requestType === 'cancel') {
       if (booking.status === 'confirmed') {
-        const restored = await adjustPackageStocks(conn, booking.package, +1, booking.id, req.user?.username || 'system');
-        stockRestored = restored.changed;
+        let depRows = [];
+        try {
+          const [dRows] = await conn.query('SELECT asset_id, asset_name, qty_deployed FROM booking_deployed_assets WHERE booking_id = ?', [booking.id]);
+          if (Array.isArray(dRows)) depRows = dRows;
+        } catch (e) {}
+        const restored = await adjustPackageStocks(conn, booking.package, +1, booking.id, req.user?.username || 'system', { skipAssets: depRows.length > 0, selectedMenus: booking.selected_menus });
+        stockRestored = restored.changed || depRows.length > 0;
+        for (const d of depRows) {
+          const depQty = Math.max(0, Math.trunc(Number(d.qty_deployed) || 0));
+          if (!depQty) continue;
+          const [aRows] = await conn.query('SELECT id, quantity FROM CateringAssets WHERE id = ? LIMIT 1', [d.asset_id]);
+          if (!aRows.length) continue;
+          const prev = Math.trunc(Number(aRows[0].quantity) || 0);
+          const newQty = prev + depQty;
+          await conn.query('UPDATE CateringAssets SET quantity = ? WHERE id = ?', [newQty, aRows[0].id]);
+          await recordBookingStockMovement(conn, {
+            itemType: 'asset',
+            itemId: aRows[0].id,
+            itemName: d.asset_name,
+            changeQty: depQty,
+            previousQty: prev,
+            newQty,
+            reason: `Booking #${booking.id} cancelled (deployed assets restored)`,
+            bookingId: booking.id,
+            actor: req.user?.username || 'system'
+          });
+        }
       }
       await conn.query("UPDATE Bookings SET status = 'cancelled', is_archived = 1, cancellationReason = COALESCE(NULLIF(cancellationReason, ''), ?) WHERE id = ?", [`Cancelled at customer request: ${booking.requestReason}`.slice(0, 500), booking.id]);
     }
     if (decision === 'approved' && booking.requestType === 'reschedule') {
+      const [dayCnt] = await conn.query(
+        "SELECT COUNT(*) AS cnt FROM Bookings WHERE DATE(eventDate) = DATE(?) AND status = 'confirmed' AND COALESCE(is_archived, 0) = 0 AND id <> ?",
+        [booking.requestNewDate, booking.id]
+      );
+      if (Number(dayCnt[0]?.cnt || 0) >= MAX_EVENTS_PER_DAY) {
+        await conn.rollback();
+        return res.status(400).json({ error: `Cannot approve reschedule: ${booking.requestNewDate} already has ${MAX_EVENTS_PER_DAY} confirmed events.` });
+      }
+      if (booking.requestNewTime) {
+        const [clash] = await conn.query(
+          "SELECT id FROM Bookings WHERE DATE(eventDate) = DATE(?) AND eventTime = ? AND status = 'confirmed' AND COALESCE(is_archived, 0) = 0 AND id <> ? LIMIT 1",
+          [booking.requestNewDate, booking.requestNewTime, booking.id]
+        );
+        if (clash.length) {
+          await conn.rollback();
+          return res.status(400).json({ error: 'Cannot approve reschedule: another confirmed booking already uses that date and time slot.' });
+        }
+      }
       await conn.query('UPDATE Bookings SET eventDate = ?, eventTime = ? WHERE id = ?', [booking.requestNewDate, booking.requestNewTime, booking.id]);
     }
     await conn.query('UPDATE Bookings SET requestHandled = 1, requestDecision = ?, requestResponse = ? WHERE id = ?', [decision, response || null, booking.id]);
@@ -857,6 +979,9 @@ exports.getBookingById = async (req, res) => {
   try {
     const [rows] = await pool.query("SELECT * FROM Bookings WHERE id = ?", [req.params.id]);
     if (rows.length === 0) return res.status(404).json({ error: "Booking not found" });
+    if (req.user?.role === 'customer' && String(rows[0].email || '').trim().toLowerCase() !== String(req.user.username || '').trim().toLowerCase()) {
+      return res.status(403).json({ error: 'Access denied.' });
+    }
     res.json(rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1020,7 +1145,7 @@ exports.updateBookingStatus = async (req, res) => {
     await conn.beginTransaction();
 
     const [bookingRows] = await conn.query(
-      "SELECT id, package, status, eventDate, eventTime, guests, paymentOption, paymentProof FROM Bookings WHERE id = ? FOR UPDATE",
+      "SELECT id, package, status, eventDate, eventTime, guests, paymentOption, paymentProof, selected_menus FROM Bookings WHERE id = ? FOR UPDATE",
       [req.params.id]
     );
     if (!bookingRows.length) {
@@ -1029,6 +1154,14 @@ exports.updateBookingStatus = async (req, res) => {
     }
 
     const booking = bookingRows[0];
+    if (booking.status === 'completed' && status !== 'completed') {
+      await conn.rollback();
+      return res.status(400).json({ error: 'Completed bookings cannot change status.' });
+    }
+    if (booking.status === 'cancelled' && status !== 'cancelled') {
+      await conn.rollback();
+      return res.status(400).json({ error: 'Cancelled bookings cannot be reopened.' });
+    }
     const isTransitionToConfirmed = status === 'confirmed' && booking.status !== 'confirmed';
     const isConfirmedCancelled = booking.status === 'confirmed' && status === 'cancelled';
     const isTransitionToCompleted = status === 'completed' && booking.status !== 'completed';
@@ -1036,7 +1169,7 @@ exports.updateBookingStatus = async (req, res) => {
     let returnedAssetsSummary = [];
     let deployedAssetsSummary = [];
 
-    const damageFeeAmount = Math.max(0, Math.round((Number(req.body.damageFee) || 0) * 100) / 100);
+    let damageFeeAmount = Math.max(0, Math.round((Number(req.body.damageFee) || 0) * 100) / 100);
     const damageFeePaid = Boolean(req.body.damageFeePaid);
     const conflictNotes = typeof req.body.conflictNotes === 'string'
       ? req.body.conflictNotes.trim().slice(0, 500)
@@ -1070,8 +1203,8 @@ exports.updateBookingStatus = async (req, res) => {
       }
       const deployedInput = Array.isArray(req.body.deployedAssets) ? req.body.deployedAssets : null;
       if (deployedInput && deployedInput.length) {
-        // Deduct ingredients via package recipes, then deploy exact catering asset quantities chosen for the event.
-        const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system');
+        // Deduct ingredients via selected/package recipes, then deploy chosen catering assets (without double-deducting PackageAssets).
+        const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system', { skipAssets: true, selectedMenus: booking.selected_menus });
         stockShortages = check.shortages || [];
         try { await conn.query('DELETE FROM booking_deployed_assets WHERE booking_id = ?', [booking.id]); } catch (e) {}
         for (const item of deployedInput) {
@@ -1127,7 +1260,8 @@ exports.updateBookingStatus = async (req, res) => {
           if (Array.isArray(stagedRows)) stagedAssets = stagedRows;
         } catch (e) {}
 
-        const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system');
+        // Only deduct PackageAssets when Manager has NOT pre-staged assets for this booking.
+        const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system', { skipAssets: stagedAssets.length > 0, selectedMenus: booking.selected_menus });
         stockShortages = check.shortages || [];
 
         for (const stAsset of stagedAssets) {
@@ -1140,6 +1274,9 @@ exports.updateBookingStatus = async (req, res) => {
           const prev = Math.trunc(Number(assetRow.quantity) || 0);
           const deduct = Math.min(prev, deployQty);
           const newQty = Math.max(0, prev - deduct);
+          if (prev < deployQty) {
+            stockShortages.push({ itemType: 'asset', ingredient: assetRow.name, required: deployQty, available: prev, deficit: deployQty - prev });
+          }
           await conn.query('UPDATE CateringAssets SET quantity = ? WHERE id = ?', [newQty, assetRow.id]);
           deployedAssetsSummary.push({
             asset_id: assetRow.id,
@@ -1164,30 +1301,32 @@ exports.updateBookingStatus = async (req, res) => {
         }
       }
     } else if (isConfirmedCancelled) {
-      await adjustPackageStocks(conn, booking.package, +1, booking.id, req.user?.username || 'system');
+      let depRows = [];
       try {
-        const [depRows] = await conn.query('SELECT asset_id, asset_name, qty_deployed FROM booking_deployed_assets WHERE booking_id = ?', [booking.id]);
-        for (const d of depRows || []) {
-          const depQty = Math.max(0, Math.trunc(Number(d.qty_deployed) || 0));
-          if (!depQty) continue;
-          const [aRows] = await conn.query('SELECT id, quantity FROM CateringAssets WHERE id = ? LIMIT 1', [d.asset_id]);
-          if (!aRows.length) continue;
-          const prev = Math.trunc(Number(aRows[0].quantity) || 0);
-          const newQty = prev + depQty;
-          await conn.query('UPDATE CateringAssets SET quantity = ? WHERE id = ?', [newQty, aRows[0].id]);
-          await recordBookingStockMovement(conn, {
-            itemType: 'asset',
-            itemId: aRows[0].id,
-            itemName: d.asset_name,
-            changeQty: depQty,
-            previousQty: prev,
-            newQty,
-            reason: `Booking #${booking.id} cancelled (deployed assets restored)`,
-            bookingId: booking.id,
-            actor: req.user?.username || 'system'
-          });
-        }
+        const [dRows] = await conn.query('SELECT asset_id, asset_name, qty_deployed FROM booking_deployed_assets WHERE booking_id = ?', [booking.id]);
+        if (Array.isArray(dRows)) depRows = dRows;
       } catch (e) {}
+      await adjustPackageStocks(conn, booking.package, +1, booking.id, req.user?.username || 'system', { skipAssets: depRows.length > 0, selectedMenus: booking.selected_menus });
+      for (const d of depRows) {
+        const depQty = Math.max(0, Math.trunc(Number(d.qty_deployed) || 0));
+        if (!depQty) continue;
+        const [aRows] = await conn.query('SELECT id, quantity FROM CateringAssets WHERE id = ? LIMIT 1', [d.asset_id]);
+        if (!aRows.length) continue;
+        const prev = Math.trunc(Number(aRows[0].quantity) || 0);
+        const newQty = prev + depQty;
+        await conn.query('UPDATE CateringAssets SET quantity = ? WHERE id = ?', [newQty, aRows[0].id]);
+        await recordBookingStockMovement(conn, {
+          itemType: 'asset',
+          itemId: aRows[0].id,
+          itemName: d.asset_name,
+          changeQty: depQty,
+          previousQty: prev,
+          newQty,
+          reason: `Booking #${booking.id} cancelled (deployed assets restored)`,
+          bookingId: booking.id,
+          actor: req.user?.username || 'system'
+        });
+      }
     } else if (isTransitionToCompleted) {
       // Return undamaged deployed (or package) assets back to CateringAssets; damaged ones stay out of usable inventory.
       const wasConfirmed = booking.status === 'confirmed';
@@ -1195,7 +1334,8 @@ exports.updateBookingStatus = async (req, res) => {
       try {
         const [depRows] = await conn.query(
           `SELECT bda.asset_id, bda.asset_name AS name, COALESCE(ca.quantity, 0) AS current_stock,
-                  COALESCE(ca.damaged_qty, 0) AS damaged_qty, bda.qty_deployed AS required_qty, 1 AS from_deployed
+                  COALESCE(ca.damaged_qty, 0) AS damaged_qty, COALESCE(ca.retail_price, 0) AS retail_price,
+                  bda.qty_deployed AS required_qty, 1 AS from_deployed
            FROM booking_deployed_assets bda
            JOIN CateringAssets ca ON ca.id = bda.asset_id
            WHERE bda.booking_id = ?`,
@@ -1211,15 +1351,25 @@ exports.updateBookingStatus = async (req, res) => {
         if (pkgRows.length) {
           const [pkgAssetRows] = await conn.query(
             `SELECT pa.asset_id, a.name, a.quantity AS current_stock, COALESCE(a.damaged_qty, 0) AS damaged_qty,
-                    CAST(SUM(pa.qty_required) AS SIGNED) AS required_qty, 0 AS from_deployed
+                    COALESCE(a.retail_price, 0) AS retail_price, CAST(SUM(pa.qty_required) AS SIGNED) AS required_qty, 0 AS from_deployed
              FROM PackageAssets pa
              JOIN CateringAssets a ON a.id = pa.asset_id
              WHERE pa.package_id = ?
-             GROUP BY pa.asset_id, a.name, a.quantity, a.damaged_qty`,
+             GROUP BY pa.asset_id, a.name, a.quantity, a.damaged_qty, a.retail_price`,
             [pkgRows[0].id]
           );
           eventAssetRows = pkgAssetRows;
         }
+      }
+      let computedAutoFee = 0;
+      for (const a of eventAssetRows) {
+        const usedQty = Math.max(0, Math.trunc(Number(a.required_qty) || 0));
+        if (!usedQty) continue;
+        const dmgQty = Math.min(usedQty, dmgByAssetId.get(Number(a.asset_id)) || 0);
+        computedAutoFee += dmgQty * (Number(a.retail_price) || 0);
+      }
+      if (!(damageFeeAmount > 0) && computedAutoFee > 0) {
+        damageFeeAmount = Math.round(computedAutoFee * 100) / 100;
       }
       for (const a of eventAssetRows) {
         const usedQty = Math.max(0, Math.trunc(Number(a.required_qty) || 0));
@@ -1250,7 +1400,7 @@ exports.updateBookingStatus = async (req, res) => {
             );
           } catch (e) {}
         }
-        if (newUsable !== prevUsable) {
+        if (newUsable !== prevUsable || dmgQty > 0) {
           await recordBookingStockMovement(conn, {
             itemType: 'asset',
             itemId: a.asset_id,
@@ -1258,6 +1408,7 @@ exports.updateBookingStatus = async (req, res) => {
             changeQty: newUsable - prevUsable,
             previousQty: prevUsable,
             newQty: newUsable,
+            force: dmgQty > 0,
             reason: dmgQty > 0
               ? `Completed Booking #${booking.id}: returned ${returnedUsable}/${usedQty}, ${dmgQty} damaged${damageFeePaid ? ' (paid)' : ''}`
               : `Completed Booking #${booking.id}: all ${returnedUsable} assets returned undamaged`,
@@ -1336,6 +1487,7 @@ exports.updateBooking = async (req, res) => {
       if (guestError) return res.status(400).json({ error: guestError });
     }
     if (email && !isValidEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
+    if (!isValidIsoDate(eventDate)) return res.status(400).json({ error: 'Enter a valid event date (YYYY-MM-DD).' });
     if (eventTime && !isWithinBusinessHours(eventTime)) {
       return res.status(400).json({ error: 'Event time must be within business hours (8:00 AM to 6:00 PM).' });
     }
@@ -1343,13 +1495,22 @@ exports.updateBooking = async (req, res) => {
       return res.status(400).json({ error: 'Additional request must be at most 500 characters.' });
     }
     const extraCost = Math.max(0, Number(additionalCost) || 0);
-    const [current] = await pool.query('SELECT address FROM Bookings WHERE id = ?', [req.params.id]);
-    if (current.length && current[0].address !== address) {
-      const addressCheck = validatePhilippineAddress(address, {
-      lat: req.body?.venueLat,
-      lng: req.body?.venueLng
-    });
-      if (!addressCheck.valid) return res.status(400).json({ error: addressCheck.message });
+    const [current] = await pool.query('SELECT address, eventDate FROM Bookings WHERE id = ?', [req.params.id]);
+    if (current.length) {
+      const prevDateStr = current[0].eventDate instanceof Date
+        ? `${current[0].eventDate.getFullYear()}-${String(current[0].eventDate.getMonth() + 1).padStart(2, '0')}-${String(current[0].eventDate.getDate()).padStart(2, '0')}`
+        : String(current[0].eventDate || '').slice(0, 10);
+      const earliestDateStr = manilaDateStr(MIN_BOOKING_LEAD_DAYS);
+      if (String(eventDate) !== prevDateStr && String(eventDate) < earliestDateStr) {
+        return res.status(400).json({ error: `Bookings require at least ${MIN_BOOKING_LEAD_DAYS} days advance notice. The earliest available date is ${earliestDateStr}.` });
+      }
+      if (current[0].address !== address) {
+        const addressCheck = validatePhilippineAddress(address, {
+          lat: req.body?.venueLat,
+          lng: req.body?.venueLng
+        });
+        if (!addressCheck.valid) return res.status(400).json({ error: addressCheck.message });
+      }
     }
     const [result] = await pool.query(
       `UPDATE Bookings SET clientName=?, address=?, eventType=?, package=?, eventDate=?, eventTime=?, phone=?, email=?, guests=?, notes=?, additional_request=?, additional_cost=? WHERE id=?`,
@@ -1359,7 +1520,14 @@ exports.updateBooking = async (req, res) => {
     if (hasExplicitAdditionalGuests) {
       try { await pool.query('UPDATE Bookings SET additional_guests = ? WHERE id = ?', [addGuestsCount, req.params.id]); } catch (e) {}
     }
-    const transportMeta = resolveTransportMeta(address, distanceKm, false);
+    const transportMeta = typeof resolveAddressWithMaps === 'function'
+      ? await resolveAddressWithMaps(address, distanceKm, {
+          enforceFloor: false,
+          lat: req.body?.venueLat,
+          lng: req.body?.venueLng,
+          preferPinCoords: Boolean(req.body?.venueLat && req.body?.venueLng)
+        })
+      : resolveTransportMeta(address, distanceKm, false);
     if (transportMeta) {
       try { await pool.query('UPDATE Bookings SET distance_km = ?, transport_fee = ? WHERE id = ?', [transportMeta.distanceKm, transportMeta.transportFee, req.params.id]); } catch (e) {}
     }
@@ -1371,7 +1539,7 @@ exports.updateBooking = async (req, res) => {
 
 exports.archiveBooking = async (req, res) => {
   try {
-    const archived = req.body.archived === false ? 0 : 1;
+    const archived = req.body?.archived === false ? 0 : 1;
     const [result] = await pool.query('UPDATE Bookings SET is_archived = ? WHERE id = ?', [archived, req.params.id]);
     if (result.affectedRows === 0) return res.status(404).json({ error: 'Booking not found' });
     res.json({ message: archived ? 'Booking archived' : 'Booking restored' });

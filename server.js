@@ -26,7 +26,7 @@ app.use((req, res, next) => {
     /^\/Backend\//i.test(p) ||
     /^\/node_modules\/(?!sweetalert2\/)/i.test(p) ||
     /\.(sql|mwb)$/i.test(p) ||
-    /^\/(server|menu-api|migrate-stripe)\.js$/i.test(p) ||
+    /^\/(server|menu-api|migrate-stripe|migrate-passwords|create-admin)\.js$/i.test(p) ||
     /^\/package(-lock)?\.json$/i.test(p);
   if (blocked) return res.status(404).end();
   next();
@@ -54,13 +54,15 @@ app.use((req, res, next) => {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
   res.on('finish', () => {
     if (!req.user || res.statusCode >= 400) return;
-    const [entity, id, sub] = req.originalUrl.split('?')[0].split('/').filter(Boolean);
+    const cleanPath = req.originalUrl.split('?')[0];
+    if (/^\/bookings\/\d+\/(refund-receipt|assets)$/i.test(cleanPath) || /^\/inventory\/approvals\/\d+$/i.test(cleanPath)) return;
+    const [entity, id, sub] = cleanPath.split('/').filter(Boolean);
     if (entity === 'notifications') return;
     const verb = req.method === 'POST' ? 'Created' : req.method === 'DELETE' ? 'Deleted' : 'Updated';
     const action = sub === 'status' && req.body?.status
       ? `Set status to ${req.body.status}`
       : sub === 'archive' ? (req.body?.archived === false ? 'Restored' : 'Archived') : `${verb}`;
-    writeAudit(req.user, `${action} ${entity}`, entity, id && /^\d+$/.test(id) ? id : null, `${req.method} ${req.originalUrl.split('?')[0]}`);
+    writeAudit(req.user, `${action} ${entity}`, entity, id && /^\d+$/.test(id) ? id : null, `${req.method} ${cleanPath}`);
   });
   next();
 });

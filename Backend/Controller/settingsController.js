@@ -33,6 +33,8 @@ exports.evaluateInventoryAvailability = async () => {
       let availableCount = 0;
       let availMainCount = 0;
       let availDessertCount = 0;
+      let totalMainDishes = 0;
+      let totalDessertDishes = 0;
       try {
         const [activeDishes] = await pool.query('SELECT id, category FROM Dishes WHERE COALESCE(is_archived, 0) = 0');
         const [ingRows] = await pool.query(
@@ -49,8 +51,11 @@ exports.evaluateInventoryAvailability = async () => {
           }
         }
         for (const d of activeDishes || []) {
+          const isDes = String(d.category || '').toLowerCase() === 'dessert';
+          if (isDes) totalDessertDishes += 1;
+          else totalMainDishes += 1;
           if (!badDishes.has(Number(d.id))) {
-            if (String(d.category || '').toLowerCase() === 'dessert') availDessertCount += 1;
+            if (isDes) availDessertCount += 1;
             else availMainCount += 1;
           }
         }
@@ -60,11 +65,11 @@ exports.evaluateInventoryAvailability = async () => {
         let pkgOk = true;
         const mainLimit = Math.max(0, Number(pkg.main_course_limit) || 0);
         const dessertLimit = Math.max(0, Number(pkg.dessert_limit) || 0);
-        if (mainLimit > 0 && availMainCount > 0 && availMainCount < mainLimit) {
+        if (mainLimit > 0 && totalMainDishes > 0 && availMainCount < Math.min(mainLimit, totalMainDishes)) {
           pkgOk = false;
           allShortages.push(`${pkg.name}: only ${availMainCount} main courses available (needs ${mainLimit})`);
         }
-        if (dessertLimit > 0 && availDessertCount > 0 && availDessertCount < dessertLimit) {
+        if (dessertLimit > 0 && totalDessertDishes > 0 && availDessertCount < Math.min(dessertLimit, totalDessertDishes)) {
           pkgOk = false;
           allShortages.push(`${pkg.name}: only ${availDessertCount} desserts available (needs ${dessertLimit})`);
         }

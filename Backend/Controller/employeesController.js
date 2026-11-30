@@ -75,9 +75,10 @@ exports.update = async (req, res) => {
 
 exports.setStatus = async (req, res) => {
   try {
-    const [result] = await pool.query('UPDATE employees SET is_active = ? WHERE id = ?', [req.body.is_active ? 1 : 0, req.params.id]);
+    const active = req.body?.is_active ? 1 : 0;
+    const [result] = await pool.query('UPDATE employees SET is_active = ? WHERE id = ?', [active, req.params.id]);
     if (!result.affectedRows) return res.status(404).json({ error: 'Employee not found.' });
-    res.json({ message: req.body.is_active ? 'Employee activated.' : 'Employee deactivated.' });
+    res.json({ message: active ? 'Employee activated.' : 'Employee deactivated.' });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

@@ -20,7 +20,7 @@ exports.createAsset = async (req, res) => {
       [name]
     );
     if (existing.length) return res.status(409).json({ error: 'An asset with this name already exists' });
-    const qty = Math.trunc(Number(quantity) || 0);
+    const qty = Math.max(0, Math.trunc(Number(quantity) || 0));
     const cleanUnit = unit || 'pcs';
     const retailPrice = Math.max(0, Math.round((Number(req.body?.retail_price ?? req.body?.retailPrice) || 0) * 100) / 100);
 
@@ -69,7 +69,7 @@ exports.updateAsset = async (req, res) => {
     const [prevRows] = await pool.query('SELECT quantity FROM CateringAssets WHERE id=? LIMIT 1', [req.params.id]);
     if (!prevRows.length) return res.status(404).json({ error: 'Asset not found' });
     const prevQty = Math.trunc(Number(prevRows[0].quantity) || 0);
-    const newQty = Math.trunc(Number(quantity) || 0);
+    const newQty = Math.max(0, Math.trunc(Number(quantity) || 0));
     const cleanUnit = unit || 'pcs';
     const retailPrice = Math.max(0, Math.round((Number(req.body?.retail_price ?? req.body?.retailPrice) || 0) * 100) / 100);
 
@@ -238,7 +238,7 @@ exports.deleteAsset = async (req, res) => {
 
 exports.archiveAsset = async (req, res) => {
   try {
-    const archived = req.body.archived === true;
+    const archived = req.body?.archived === true;
     const [current] = await pool.query('SELECT id, name FROM CateringAssets WHERE id=?', [req.params.id]);
     if (!current.length) return res.status(404).json({ error: 'Asset not found' });
     if (!archived) {

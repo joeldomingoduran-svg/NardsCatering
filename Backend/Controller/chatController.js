@@ -14,24 +14,43 @@ function contactResponse(reply = CONTACT_REPLY) {
   return { reply, contact: true };
 }
 
+function manilaDateStr(offsetDays = 0) {
+  const todayManila = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+  const [y, m, d] = todayManila.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + offsetDays));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+function isValidCalendarDate(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+  if (!m) return false;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
 function parseDate(text) {
   const iso = text.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
-  if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+  if (iso) {
+    const candidate = `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+    return isValidCalendarDate(candidate) ? candidate : null;
+  }
   const named = text.toLowerCase().match(new RegExp(`\\b(${MONTHS.join('|')})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?`));
   if (named) {
-    const now = new Date();
-    let year = named[3] ? Number(named[3]) : now.getFullYear();
+    const todayStr = manilaDateStr(0);
+    let year = named[3] ? Number(named[3]) : Number(todayStr.slice(0, 4));
     const month = MONTHS.indexOf(named[1]) + 1;
     const day = Number(named[2]);
     const build = (y) => `${y}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    if (!named[3] && new Date(build(year) + 'T00:00:00') < now) year += 1;
-    return build(year);
+    if (!isValidCalendarDate(build(year))) return null;
+    if (!named[3] && build(year) < todayStr) year += 1;
+    return isValidCalendarDate(build(year)) ? build(year) : null;
   }
   return null;
 }
 
 async function loadPackages() {
-  const [pkgs] = await pool.query('SELECT id, name, price, min_guests FROM Packages WHERE is_archived = 0 ORDER BY price ASC');
+  const [pkgs] = await pool.query('SELECT id, name, price, min_guests, max_guests, COALESCE(main_course_limit, 0) AS main_course_limit, COALESCE(dessert_limit, 0) AS dessert_limit FROM Packages WHERE is_archived = 0 ORDER BY price ASC');
   const [dishes] = await pool.query(
     `SELECT pd.package_id, d.name, d.category FROM PackageDishes pd JOIN Dishes d ON d.id = pd.dish_id WHERE d.is_archived = 0 ORDER BY d.category, d.name`
   );
@@ -44,8 +63,11 @@ async function loadPackages() {
 }
 
 function describePackage(p) {
-  const lines = [`${p.name} - ${peso(p.price)}${p.min_guests ? ` (minimum ${p.min_guests} guests)` : ''}`];
-  if (p.dishes.length) lines.push('Menu: ' + p.dishes.map((d) => d.name).join(', '));
+  const pax = Number(p.max_guests) || Number(p.min_guests) || 0;
+  const lines = [`${p.name} - ${peso(p.price)}${pax ? ` (${pax} pax)` : ''}`];
+  const mainL = Number(p.main_course_limit) || 0;
+  const desL = Number(p.dessert_limit) || 0;
+  if (mainL || desL) lines.push(`Includes: ${mainL ? mainL + ' main courses' : 'all main courses'}, ${desL ? desL + ' desserts' : 'all desserts'}`);
   if (p.freebies.length) lines.push('Freebies: ' + p.freebies.join(', '));
   return lines.join('\n');
 }
@@ -79,18 +101,17 @@ async function answer(message, email) {
 
   if (has('available', 'availability', 'vacant', 'free date', 'open date') || (parseDate(text) && has('date', 'book', 'on '))) {
     const date = parseDate(text);
-    if (!date) return { reply: 'Which date? Please type it like 2026-12-25 or December 25, 2026.' };
-    const min = new Date();
-    min.setDate(min.getDate() + 4);
-    const minStr = `${min.getFullYear()}-${String(min.getMonth() + 1).padStart(2, '0')}-${String(min.getDate()).padStart(2, '0')}`;
-    if (date < minStr) return { reply: `Bookings need at least 3 full days notice. The earliest date you can book is ${minStr}.` };
+    if (!date) return { reply: 'Which date? Please type a valid date like 2026-12-25 or December 25, 2026.' };
+    const minStr = manilaDateStr(3);
+    if (date < minStr) return { reply: `Bookings require at least 3 days advance notice. The earliest date you can book is ${minStr}.` };
     const [[row]] = await pool.query(
       "SELECT COUNT(*) AS n FROM Bookings WHERE DATE(eventDate) = ? AND status IN ('pending','confirmed') AND is_archived = 0",
       [date]
     );
+    const count = Number(row?.n) || 0;
     return {
-      reply: row.n
-        ? `${date} already has ${row.n} reservation${row.n > 1 ? 's' : ''}. You may still send a request and our staff will confirm availability.`
+      reply: count > 0
+        ? `${date} already has ${count} reservation${count > 1 ? 's' : ''}. You may still send a request and our staff will confirm availability.`
         : `${date} is open. You can book it using the form on this page.`
     };
   }
@@ -101,14 +122,14 @@ async function answer(message, email) {
     const named = pkgs.filter((p) => text.includes(p.name.toLowerCase()));
     if (named.length) return { reply: named.map(describePackage).join('\n\n'), suggestions: ['How do I book?', 'Payment methods'] };
     return {
-      reply: 'Our packages:\n' + pkgs.map((p) => `- ${p.name}: ${peso(p.price)}${p.min_guests ? ` (min. ${p.min_guests} guests)` : ''}`).join('\n') + '\n\nAsk about a package by name to see its menu and freebies.',
+      reply: 'Our packages:\n' + pkgs.map((p) => { const px = Number(p.max_guests) || Number(p.min_guests) || 0; return `- ${p.name}: ${peso(p.price)}${px ? ` (${px} pax)` : ''}`; }).join('\n') + '\n\nAsk about a package by name to see its inclusions and freebies.',
       suggestions: pkgs.slice(0, 3).map((p) => p.name)
     };
   }
 
   if (has('cancel', 'refund', 'expire', 'resched', 'postpone', 'move my', 'change date', 'change my date')) {
     return {
-      reply: 'You can send a cancel or reschedule request from "My Bookings" with a valid note (at least 20 characters). Reschedules need a new date and time that follows the 3-day rule (e.g. today Oct 10 -> earliest Oct 14).\n\nYour note goes to our Staff and Manager. A cancellation, once approved, is cancelled and moved to the booking archive. A reschedule can be approved or declined. You are notified of every update in your bell icon.\n\nRefund policy: the 20% down payment is non-refundable; for a full payment, 80% is refundable.\n\nFor a faster update, contact Nard\'s Catering: ' + CONTACT_EMAIL + ' or ' + CONTACT_PHONE + '.',
+      reply: 'You can send a cancel or reschedule request from "My Bookings" with a valid note (at least 20 characters). Reschedules need a new date and time that follows the 3-day rule (e.g. today Nov 30 -> earliest Dec 3).\n\nYour note goes to our Staff and Manager. A cancellation, once approved, is cancelled and moved to the Cancelled section. A reschedule can be approved or declined. You are notified of every update in your bell icon.\n\nRefund policy: the 20% down payment is non-refundable; for a full payment, 80% is refundable.\n\nFor a faster update, contact Nard\'s Catering: ' + CONTACT_EMAIL + ' or ' + CONTACT_PHONE + '.',
       suggestions: ['Check my booking', 'Payment methods']
     };
   }

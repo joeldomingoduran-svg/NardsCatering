@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="/Customer/nards-favicon.png">
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;0,700;1,400;1,600&family=DM+Sans:wght@300;400;500;600&family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-<link rel="stylesheet" href="Style.css">
+<link rel="stylesheet" href="/Customer/Style.css">
 <style>
   .customer-auth-status {
     width: 42px;
@@ -429,22 +429,22 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
     <div class="hero-img-wrapper">
       <div class="food-gallery">
         <div class="food-item" tabindex="0" role="button" aria-label="View Lumpia photo">
-          <img src="gallery-photos/caps1.img.jpg" class="food-img" alt="Lumpia">
+          <img src="/Customer/gallery-photos/caps1.img.jpg" class="food-img" alt="Lumpia">
         </div>
         <div class="food-item" tabindex="0" role="button" aria-label="View Pasta photo">
-          <img src="gallery-photos/caps2.img.jpg" class="food-img" alt="Pasta">
+          <img src="/Customer/gallery-photos/caps2.img.jpg" class="food-img" alt="Pasta">
         </div>
         <div class="food-item" tabindex="0" role="button" aria-label="View Menudo photo">
-          <img src="gallery-photos/caps3.img.jpg" class="food-img" alt="Menudo">
+          <img src="/Customer/gallery-photos/caps3.img.jpg" class="food-img" alt="Menudo">
         </div>
         <div class="food-item" tabindex="0" role="button" aria-label="View Hamonado photo">
-          <img src="gallery-photos/caps4.img.jpg" class="food-img" alt="Hamonado">
+          <img src="/Customer/gallery-photos/caps4.img.jpg" class="food-img" alt="Hamonado">
         </div>
         <div class="food-item" tabindex="0" role="button" aria-label="View Lechon photo">
-          <img src="gallery-photos/caps5.img.jpg" class="food-img" alt="Lechon">
+          <img src="/Customer/gallery-photos/caps5.img.jpg" class="food-img" alt="Lechon">
         </div>
         <div class="food-item" tabindex="0" role="button" aria-label="View Pancit photo">
-          <img src="gallery-photos/caps6.img.jpg" class="food-img" alt="Pancit">
+          <img src="/Customer/gallery-photos/caps6.img.jpg" class="food-img" alt="Pancit">
         </div>
       </div>
     </div>
@@ -500,23 +500,23 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
 
     <div class="offer-list">
       <div class="offer-card reveal reveal-delay-1">
-        <img src="gallery-photos/caps1.img.jpg" class="event-img" alt="Christenings">
+        <img src="/Customer/gallery-photos/caps1.img.jpg" class="event-img" alt="Christenings">
         <p>Christenings</p>
       </div>
       <div class="offer-card reveal reveal-delay-2">
-        <img src="gallery-photos/caps2.img.jpg" class="event-img" alt="Birthdays">
+        <img src="/Customer/gallery-photos/caps2.img.jpg" class="event-img" alt="Birthdays">
         <p>Birthdays</p>
       </div>
       <div class="offer-card reveal reveal-delay-3">
-        <img src="gallery-photos/caps3.img.jpg" class="event-img" alt="Weddings">
+        <img src="/Customer/gallery-photos/caps3.img.jpg" class="event-img" alt="Weddings">
         <p>Weddings</p>
       </div>
       <div class="offer-card reveal reveal-delay-4">
-        <img src="gallery-photos/caps4.img.jpg" class="event-img" alt="Parties">
+        <img src="/Customer/gallery-photos/caps4.img.jpg" class="event-img" alt="Parties">
         <p>Parties</p>
       </div>
       <div class="offer-card reveal reveal-delay-5">
-        <img src="gallery-photos/caps5.img.jpg" class="event-img" alt="House Blessing">
+        <img src="/Customer/gallery-photos/caps5.img.jpg" class="event-img" alt="House Blessing">
         <p>House Blessing</p>
       </div>
     </div>
@@ -638,6 +638,7 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
           <div id="cust-venue-confirmed-bar" style="display:none;margin-top:8px;padding:8px 12px;border-radius:8px;background:#ecfdf3;border:1px solid #86efac;color:#166534;font-size:12.5px;font-weight:600"></div>
           <small id="transport-preview" style="display:block;margin-top:5px;font-size:11.5px;color:#786448">Rate: &#8369;500 within 20 km &middot; +&#8369;25/km beyond (auto-calculated nationwide).</small>
           <input type="hidden" id="distance-km" name="distanceKm" value="0">
+          <small class="field-msg" id="distance-msg"></small>
         </div>
 
         <div class="form-row">
@@ -730,8 +731,8 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
             <label class="receipt-drop" id="receiptDrop">
               <span class="ru-icon">&#128206;</span>
               <span class="ru-title">Click to upload your receipt</span>
-              <small>JPG, PNG or WebP &middot; max 5MB</small>
-              <input type="file" id="receipt-file" name="paymentProof" accept="image/png,image/jpeg,image/webp">
+              <small>JPG or PNG &middot; max 5MB</small>
+              <input type="file" id="receipt-file" name="paymentProof" accept="image/png,image/jpeg">
             </label>
             <div class="receipt-preview" id="receiptPreview"><img id="receiptThumb" alt="Receipt preview"><span class="ru-name" id="receiptName"></span><button type="button" id="receiptRemove">Remove</button></div>
           </div>
@@ -947,7 +948,8 @@ function selectCustomerPackage(pkgName) {
 async function loadPackages() {
   try {
     const [pkgRes, dishRes] = await Promise.all([fetch('/packages'), fetch('/dishes')]);
-    customerPackages = pkgRes.ok ? await pkgRes.json() : [];
+    const allPkgs = pkgRes.ok ? await pkgRes.json() : [];
+    customerPackages = Array.isArray(allPkgs) ? allPkgs.filter(p => !Number(p.is_archived)) : [];
     const allDishes = dishRes.ok ? await dishRes.json() : [];
     customerDishes = Array.isArray(allDishes) ? allDishes.filter(d => !Number(d.is_archived)) : [];
   } catch(e) {
@@ -1360,9 +1362,14 @@ function updatePackageAvailabilityNotice() {
   if (!opt || !opt.value || opt.dataset.available !== '0') {
     box.style.display = 'none';
     box.innerHTML = '';
-    if (submitBtn && !window._globalBookingUnavailable) {
-      submitBtn.disabled = false;
-      if (btnText) btnText.textContent = '\u2709 Send Booking Request';
+    if (submitBtn) {
+      if (window._globalBookingUnavailable) {
+        submitBtn.disabled = true;
+        if (btnText) btnText.textContent = 'Online Bookings Temporarily Unavailable';
+      } else {
+        submitBtn.disabled = false;
+        if (btnText) btnText.textContent = '\u2709 Send Booking Request';
+      }
     }
     return;
   }
@@ -1387,9 +1394,11 @@ const payInfoBox    = document.getElementById('payment-info-box');
 
 function fieldMsg(inputId, msgId, text) {
   const input = document.getElementById(inputId), msg = document.getElementById(msgId);
-  msg.textContent = text || '';
-  msg.style.display = text ? 'block' : 'none';
-  input.style.borderColor = text ? '#c0392b' : '';
+  if (msg) {
+    msg.textContent = text || '';
+    msg.style.display = text ? 'block' : 'none';
+  }
+  if (input) input.style.borderColor = text ? '#c0392b' : '';
   return !text;
 }
 const ADDITIONAL_GUEST_RATE = 350;
@@ -1591,7 +1600,13 @@ function checkEventTime(formatOnPass) {
 }
 function checkEventDate() {
   const v = document.getElementById('event-date').value;
-  return fieldMsg('event-date', 'date-msg', v && v < custCalTodayStr() ? 'Past dates cannot be selected.' : '');
+  if (!v) return fieldMsg('event-date', 'date-msg', '');
+  if (v < custCalTodayStr()) return fieldMsg('event-date', 'date-msg', 'Past dates cannot be selected.');
+  if (v < minBookingStr()) {
+    const earliest = new Date(minBookingStr() + 'T00:00:00').toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' });
+    return fieldMsg('event-date', 'date-msg', `Bookings need at least 3 days notice. Earliest bookable date: ${earliest}.`);
+  }
+  return fieldMsg('event-date', 'date-msg', '');
 }
 function updateCustomerPricing() {
   updateTransportPreview();
@@ -1712,7 +1727,11 @@ phoneInput.addEventListener('input', () => {
 });
 
 function showPopup(icon, title, text) {
-  return Swal.fire({ icon, title, text, position: 'center', confirmButtonText: 'OK', confirmButtonColor: '#3A2D1A' });
+  if (typeof Swal !== 'undefined') {
+    return Swal.fire({ icon, title, text, position: 'center', confirmButtonText: 'OK', confirmButtonColor: '#3A2D1A' });
+  }
+  window.alert((title ? title + '\n\n' : '') + (text || ''));
+  return Promise.resolve();
 }
 function confirmPopup(title, text) {
   if (window.Swal) return Swal.fire({ icon: 'question', title, text, showCancelButton: true, confirmButtonText: 'Confirm', cancelButtonText: 'Cancel' }).then(result => result.isConfirmed);
@@ -1766,7 +1785,7 @@ async function applyPinnedVenueCoords(lat, lng, options = {}) {
   const numLat = Number(lat);
   const numLng = Number(lng);
   if (!Number.isFinite(numLat) || !Number.isFinite(numLng)) return;
-  resetVenueConfirmationState();
+  if (!options.preserveConfirmed) resetVenueConfirmationState();
   window._custVenueLat = Number(numLat.toFixed(6));
   window._custVenueLng = Number(numLng.toFixed(6));
 
@@ -1972,7 +1991,7 @@ function updateAddressMapBox(rawAddr, result) {
 }
 
 // Server-side validator is the source of truth; this only shows the result early.
-async function checkAddress() {
+async function checkAddress(options = {}) {
   const input = document.getElementById('address');
   const msg = document.getElementById('address-msg');
   const distInput = document.getElementById('distance-km');
@@ -1987,7 +2006,13 @@ async function checkAddress() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const result = await res.json();
+    const result = await res.json().catch(() => null);
+    if (!res.ok || !result) {
+      const errText = result?.message || result?.error || 'Could not validate this venue address.';
+      if (msg) { msg.textContent = errText; msg.style.display = 'block'; }
+      input.setCustomValidity(errText);
+      return false;
+    }
     msg.textContent = result.valid ? '' : result.message;
     msg.style.display = result.valid ? 'none' : 'block';
     input.setCustomValidity(result.valid ? '' : result.message);
@@ -1996,7 +2021,7 @@ async function checkAddress() {
       if (distInput) distInput.value = result.distanceKm;
       if (result.lat != null && result.lon != null) {
         if (window._custVenueLat === null) {
-          applyPinnedVenueCoords(result.lat, result.lon, { reverseGeocode: false, skipFit: false });
+          applyPinnedVenueCoords(result.lat, result.lon, { reverseGeocode: false, skipFit: false, preserveConfirmed: Boolean(options.keepConfirmed) });
         } else {
           drawRouteOnPinMap(Number(result.lat), Number(result.lon), result.routeLatLngs);
         }
@@ -2182,15 +2207,24 @@ let custCalMonth = new Date().getMonth();
 let custCalBookedDates = new Set();  
 let custCalAllBookings = [];         
 
+function custManilaDateStr(offsetDays = 0) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date()).split('-').map(Number);
+  const utc = Date.UTC(parts[0], parts[1] - 1, parts[2] + offsetDays);
+  const d = new Date(utc);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
 function custCalTodayStr() {
-  const n = new Date();
-  return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`;
+  return custManilaDateStr(0);
 }
 
 function minBookingStr() {
-  const n = new Date();
-  n.setDate(n.getDate() + 4);
-  return `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`;
+  return custManilaDateStr(3);
 }
 
 function custCalStatusKey(r) {
@@ -2204,14 +2238,20 @@ function custCalStatusKey(r) {
 
 async function loadCustCalBookings() {
   try {
-    const res = await fetch('/bookings');
+    const res = await fetch('/bookings/calendar');
     if (!res.ok) throw new Error();
     custCalAllBookings = await res.json();
+    const activeCountByDate = {};
+    custCalAllBookings
+      .filter(r => ['confirmed', 'rescheduled'].includes(custCalStatusKey(r)))
+      .forEach(r => {
+        const ds = r.eventDate ? String(r.eventDate).split('T')[0] : '';
+        if (ds) activeCountByDate[ds] = (activeCountByDate[ds] || 0) + 1;
+      });
     custCalBookedDates = new Set(
-      custCalAllBookings
-        .filter(r => ['confirmed', 'rescheduled'].includes(custCalStatusKey(r)))
-        .map(r => r.eventDate ? r.eventDate.split('T')[0] : '')
-        .filter(Boolean)
+      Object.entries(activeCountByDate)
+        .filter(([, count]) => count >= 2)
+        .map(([ds]) => ds)
     );
   } catch(e) {
     custCalAllBookings = [];
@@ -2325,7 +2365,7 @@ function custCalSelectDay(dateStr) {
       <span>&#128197;</span>
       <div style="flex:1">
         <strong>${label}</strong>
-        <p>This date already has a confirmed/rescheduled reservation.</p>
+        <p>This date is full (maximum 2 confirmed/rescheduled events already booked).</p>
         ${eventSummaryHtml}
         <p class="cust-cal-notice-sub">Please choose another date.</p>
         <button class="cust-cal-book-btn" onclick="goToBooking()">Pick Another Date</button>
@@ -2510,6 +2550,9 @@ function updateCustomerAuthUI() {
   if (formWrapper) formWrapper.style.display = '';
 
   fillBookingIdentity(session);
+  const eventDateEl = document.getElementById('event-date');
+  if (eventDateEl) eventDateEl.min = minBookingStr();
+  setTimeout(() => { if (typeof custPinMap !== 'undefined' && custPinMap) custPinMap.invalidateSize(); }, 180);
 }
 
 function goToBooking(dateStr) {
@@ -2540,7 +2583,12 @@ async function renderCustomerBookings() {
   }
 
   try {
-    const res = await fetch('/bookings');
+    const token = sessionStorage.getItem('nards_customer_token') || '';
+    const res = await fetch('/bookings', token ? { headers: { Authorization: 'Bearer ' + token } } : {});
+    if (res.status === 401 || res.status === 403) {
+      container.innerHTML = '<div class="customer-booking-empty">Your customer session has expired. Please log out and sign in again to view your bookings.</div>';
+      return;
+    }
     if (!res.ok) throw new Error('Failed to load bookings');
     const bookings = await res.json();
 
@@ -2552,7 +2600,8 @@ async function renderCustomerBookings() {
       const bookingName = (booking.clientName || '').trim().toLowerCase();
       const sessionEmail = (session.email || '').trim().toLowerCase();
       const sessionName = (session.name || '').trim().toLowerCase();
-      return bookingEmail === sessionEmail || bookingName === sessionName;
+      if (bookingEmail && sessionEmail) return bookingEmail === sessionEmail;
+      return bookingName === sessionName;
     });
     window._customerBookings = userBookings;
 
@@ -2567,7 +2616,8 @@ async function renderCustomerBookings() {
     notifyConfirmedBookings(session, userBookings);
 
     container.innerHTML = userBookings.map((booking) => {
-      const date = booking.eventDate ? new Date(booking.eventDate + 'T00:00:00').toLocaleDateString('en-PH', {
+      const cleanDate = booking.eventDate ? String(booking.eventDate).split('T')[0] : '';
+      const date = cleanDate ? new Date(cleanDate + 'T00:00:00').toLocaleDateString('en-PH', {
         year: 'numeric',
         month: 'long',
         day: 'numeric'
@@ -2774,9 +2824,8 @@ function openRequestModal(type, id) {
     document.getElementById('reqClose').addEventListener('click', () => m.classList.remove('show'));
     document.getElementById('reqSend').addEventListener('click', submitRequest);
   }
-  const min = new Date(); min.setDate(min.getDate() + 4);
   const dateInput = document.getElementById('reqDate');
-  dateInput.min = `${min.getFullYear()}-${String(min.getMonth() + 1).padStart(2, '0')}-${String(min.getDate()).padStart(2, '0')}`;
+  dateInput.min = minBookingStr();
   dateInput.value = '';
   document.getElementById('reqTime').value = '';
   document.getElementById('reqReason').value = '';
@@ -2802,8 +2851,12 @@ function submitRequest() {
   const noteErr = validNote(document.getElementById('reqReason').value);
   if (noteErr) { err.textContent = noteErr; return; }
   if (reqState.type === 'reschedule') {
-    if (!document.getElementById('reqDate').value) { err.textContent = 'Choose your preferred new date.'; return; }
-    if (!document.getElementById('reqTime').value) { err.textContent = 'Choose your preferred new time.'; return; }
+    const newDate = document.getElementById('reqDate').value;
+    const newTime = document.getElementById('reqTime').value;
+    if (!newDate) { err.textContent = 'Choose your preferred new date.'; return; }
+    if (newDate < minBookingStr()) { err.textContent = 'Rescheduled date must be at least 3 full days from today.'; return; }
+    if (!newTime) { err.textContent = 'Choose your preferred new time.'; return; }
+    if (!parseCustBusinessTime(newTime)) { err.textContent = 'Preferred time must be between 8:00 AM and 6:00 PM.'; return; }
   }
   err.textContent = '';
   const isCancel = reqState.type === 'cancel';
@@ -2832,22 +2885,26 @@ async function sendRequest() {
   const session = getCustomerSession();
   const err = document.getElementById('reqErr');
   if (!session) return;
-  const res = await fetch('/bookings/' + reqState.id + '/request', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      email: session.email,
-      type: reqState.type,
-      reason: document.getElementById('reqReason').value,
-      newDate: document.getElementById('reqDate').value,
-      newTime: document.getElementById('reqTime').value
-    })
-  });
-  const out = await res.json().catch(() => ({}));
-  if (!res.ok) { err.textContent = out.error || 'Could not send request.'; return; }
-  document.getElementById('reqModal').classList.remove('show');
-  showPopup('success', 'Request sent', out.message + ' For a faster update, contact Nard\'s Catering at ' + CONTACT_EMAIL + ' or ' + CONTACT_PHONE + '.');
-  renderCustomerBookings();
+  try {
+    const res = await fetch('/bookings/' + reqState.id + '/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: session.email,
+        type: reqState.type,
+        reason: document.getElementById('reqReason').value,
+        newDate: document.getElementById('reqDate').value,
+        newTime: document.getElementById('reqTime').value
+      })
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) { err.textContent = out.error || 'Could not send request.'; return; }
+    document.getElementById('reqModal').classList.remove('show');
+    showPopup('success', 'Request sent', (out.message || 'Request submitted.') + ' For a faster update, contact Nard\'s Catering at ' + CONTACT_EMAIL + ' or ' + CONTACT_PHONE + '.');
+    renderCustomerBookings();
+  } catch (e) {
+    err.textContent = 'Could not reach the server. Please try again.';
+  }
 }
 
 function ensureCustomerLoggedIn() {
@@ -2918,6 +2975,9 @@ document.getElementById('customerProfileForm').addEventListener('submit', async 
 document.getElementById('customerPasswordForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const next = document.getElementById('customerNewPassword').value;
+  if (next.length < 10 || !/[a-z]/.test(next) || !/[A-Z]/.test(next) || !/\d/.test(next) || !/[^A-Za-z0-9]/.test(next)) {
+    return showPopup('error', 'Weak password', 'Password must be at least 10 characters and include uppercase, lowercase, a number, and a special character.');
+  }
   if (next !== document.getElementById('customerConfirmPassword').value) return showPopup('error', 'Passwords do not match', 'Confirm the new password and try again.');
   const confirmed = await confirmPopup('Change password?', 'You will need the new password the next time you log in.');
   if (!confirmed) return;
@@ -3070,9 +3130,10 @@ document.getElementById('notifBell').addEventListener('click', (e) => {
   panel.classList.toggle('open', opening);
   if (opening && notifSeenKey) {
     const seen = {};
-    currentNotifs.forEach((n) => { seen[n.id] = n.status; });
+    currentNotifs.forEach((n) => { seen[n.id] = n.status; n.unread = false; });
     localStorage.setItem(notifSeenKey, JSON.stringify(seen));
     document.getElementById('notifBadge').style.display = 'none';
+    document.querySelectorAll('#notifList .notif-item.unread').forEach((el) => el.classList.remove('unread'));
   }
 });
 document.addEventListener('click', (e) => {
@@ -3174,7 +3235,7 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
     resetBtn();
     return;
   }
-  if (!(await checkAddress())) {
+  if (!(await checkAddress({ keepConfirmed: true }))) {
     await showPopup('error', 'Invalid venue address', document.getElementById('address-msg').textContent || 'Please enter a valid address in the Philippines.');
     resetBtn();
     return;
@@ -3202,9 +3263,10 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
     ? `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm} km from Brgy. San Juan, Cainta \u2014 \u20b1500 base + ${finalPkgInfo.excessKm} excess km \u00d7 \u20b125/km van gas & dispatch)`
     : `\u20b1${finalPkgInfo.transportFee.toLocaleString('en-PH')} (${finalPkgInfo.distanceKm > 0 ? finalPkgInfo.distanceKm + ' km from Brgy. San Juan, Cainta \u2014 ' : ''}within 20 km base)`;
   const confirmMapsUrl = buildCustGoogleMapsUrl(data.address, window._custVenueLat, window._custVenueLng);
-  const confirmation = await Swal.fire({
-    title: 'Confirm your booking',
-    html: `<div style="text-align:left;line-height:1.9">
+  const confirmation = typeof Swal !== 'undefined'
+    ? await Swal.fire({
+        title: 'Confirm your booking',
+        html: `<div style="text-align:left;line-height:1.9">
       <div><strong>Name:</strong> ${escHtml(data.clientName)}</div>
       <div><strong>Event:</strong> ${escHtml(data.eventType)}</div>
       <div><strong>Package:</strong> ${escHtml(data.package)} &mdash; ${escHtml(paxSummaryLine)}</div>
@@ -3215,33 +3277,34 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
       <div><strong>Venue:</strong> ${escHtml(data.address)} <a href="${escHtml(confirmMapsUrl)}" target="_blank" rel="noopener noreferrer" style="color:#92400e;font-weight:600;text-decoration:underline;margin-left:6px">View Route on Google Maps &#8599;</a></div>
       <div><strong>Payment:</strong> ${paymentOption === 'down' ? 'Down payment (20%)' : 'Full payment'} \u2014 \u20b1${amountToPay.toLocaleString('en-PH')}<br><small>Pay within 24 hours so staff can confirm your booking, or it will be cancelled.</small></div>
     </div>`,
-    position: 'center',
-    showCancelButton: true,
-    confirmButtonText: 'Confirm booking',
-    cancelButtonText: 'Review',
-    confirmButtonColor: '#3A2D1A',
-    reverseButtons: true
-  });
+        position: 'center',
+        showCancelButton: true,
+        confirmButtonText: 'Confirm booking',
+        cancelButtonText: 'Review',
+        confirmButtonColor: '#3A2D1A',
+        reverseButtons: true
+      })
+    : { isConfirmed: window.confirm(`Confirm your booking for ${data.eventType} on ${data.eventDate}? Total: ₱${pkgPrice.toLocaleString('en-PH')}`) };
   if (!confirmation.isConfirmed) {
     resetBtn();
     return;
   }
   const formData = new FormData();
-  Object.entries(data).forEach(([k, v]) => formData.append(k, v));
-  formData.append('guests', String(finalPkgInfo.totalEventPax));
+  Object.entries(data).forEach(([k, v]) => formData.set(k, v));
+  formData.set('guests', String(finalPkgInfo.totalEventPax));
   if (finalPkgInfo.customPax != null) {
-    formData.append('customPax', String(finalPkgInfo.customPax));
+    formData.set('customPax', String(finalPkgInfo.customPax));
   }
-  formData.append('additionalGuests', String(finalPkgInfo.addGuests));
-  formData.append('distanceKm', String(finalPkgInfo.distanceKm));
+  formData.set('additionalGuests', String(finalPkgInfo.addGuests));
+  formData.set('distanceKm', String(finalPkgInfo.distanceKm));
   if (Number.isFinite(Number(window._custVenueLat)) && Number.isFinite(Number(window._custVenueLng)) && window._custVenueLat !== null) {
-    formData.append('venueLat', String(window._custVenueLat));
-    formData.append('venueLng', String(window._custVenueLng));
+    formData.set('venueLat', String(window._custVenueLat));
+    formData.set('venueLng', String(window._custVenueLng));
   }
-  formData.append('selectedMenus', JSON.stringify(finalPkgInfo.chosenMainDishes));
-  formData.append('selectedDesserts', JSON.stringify(finalPkgInfo.chosenDesserts));
-  formData.append('paymentOption', paymentOption);
-  formData.append('termsAccepted', document.getElementById('termsAccepted').checked ? 'true' : 'false');
+  formData.set('selectedMenus', JSON.stringify(finalPkgInfo.chosenMainDishes));
+  formData.set('selectedDesserts', JSON.stringify(finalPkgInfo.chosenDesserts));
+  formData.set('paymentOption', paymentOption);
+  formData.set('termsAccepted', document.getElementById('termsAccepted').checked ? 'true' : 'false');
   const receiptInput = document.getElementById('receipt-file');
   if (receiptInput && receiptInput.files[0]) formData.append('paymentProof', receiptInput.files[0]);
 
@@ -3261,6 +3324,10 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
         ? '\u2713 Booking submitted as Pending. Please pay within 24 hours.'
         : '\u2713 Booking submitted successfully! Staff will verify your payment.';
       e.target.reset();
+      fillBookingIdentity(getCustomerSession());
+      if (eventDateInput) eventDateInput.min = minBookingStr();
+      const defaultPay = document.querySelector('input[name="paymentOption"][value="down"]');
+      if (defaultPay) defaultPay.checked = true;
       window._estimatedDistanceKm = 0;
       window._custManualDistance = false;
       resetVenueMapPin();

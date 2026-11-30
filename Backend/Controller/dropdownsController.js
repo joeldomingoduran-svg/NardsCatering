@@ -94,9 +94,10 @@ exports.update = async (req, res) => {
 
 exports.setStatus = async (req, res) => {
   try {
-    const [result] = await pool.query('UPDATE dropdown_options SET is_active = ? WHERE id = ?', [req.body.is_active ? 1 : 0, req.params.id]);
+    const active = req.body?.is_active ? 1 : 0;
+    const [result] = await pool.query('UPDATE dropdown_options SET is_active = ? WHERE id = ?', [active, req.params.id]);
     if (!result.affectedRows) return res.status(404).json({ error: 'Option not found.' });
-    res.json({ message: req.body.is_active ? 'Option activated.' : 'Option deactivated.' });
+    res.json({ message: active ? 'Option activated.' : 'Option deactivated.' });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

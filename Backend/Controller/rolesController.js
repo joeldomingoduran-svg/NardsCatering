@@ -115,7 +115,7 @@ exports.setStatus = async (req, res) => {
     const [rows] = await pool.query('SELECT role, is_system FROM role_definitions WHERE role = ? LIMIT 1', [role]);
     if (!rows.length) return res.status(404).json({ error: 'Role not found.' });
     if (Number(rows[0].is_system)) return res.status(400).json({ error: 'System roles cannot be deactivated.' });
-    const active = req.body.is_active ? 1 : 0;
+    const active = req.body?.is_active ? 1 : 0;
     await pool.query('UPDATE role_definitions SET is_active = ?, updated_at = NOW() WHERE role = ?', [active, role]);
     clearCache();
     await notify('roles', active ? 'Role activated' : 'Role deactivated', `The ${role} role was ${active ? 'activated' : 'deactivated'} by ${req.user.username}.`, ['admin']);

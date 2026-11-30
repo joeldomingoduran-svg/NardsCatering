@@ -58,7 +58,11 @@ const PLACE_DISTANCES_KM = {
   bayombong: 280, vigan: 405, candon: 350, laoag: 485,
   cavite: 48, laguna: 54, bulacan: 50, batangas: 115, pampanga: 105, quezon: 135,
   bataan: 145, tarlac: 150, 'nueva ecija': 140, zambales: 165, pangasinan: 215,
-  benguet: 265, 'la union': 275, aurora: 245, calabarzon: 50, 'central luzon': 110
+  benguet: 265, 'la union': 275, aurora: 245, calabarzon: 50, 'central luzon': 110,
+  legazpi: 495, naga: 380, 'puerto princesa': 590, 'iloilo city': 470, bacolod: 495,
+  'cebu city': 575, mandaue: 575, 'lapu-lapu': 580, tacloban: 580,
+  'cagayan de oro': 790, 'davao city': 980, 'general santos': 1060, 'zamboanga city': 860,
+  cebu: 575, davao: 980, iloilo: 470, aklan: 350, boracay: 360, palawan: 590, bohol: 630
 };
 
 function isPhilippineCoord(lat, lng) {
@@ -258,7 +262,7 @@ const KEYBOARD_RUNS = ['qwer', 'wert', 'erty', 'asdf', 'sdfg', 'dfgh', 'fghj', '
 
 function looksLikeGibberish(word) {
   if (!/^[a-z]+$/.test(word)) return false;
-  if (word.length >= 3 && !/[aeiouy]/.test(word) && !DETAIL_WORDS.has(word) && !['blk', 'brgy', 'lgu'].includes(word)) return true;
+  if (word.length >= 3 && !/[aeiouy]/.test(word) && !DETAIL_WORDS.has(word) && !['blk', 'brgy', 'lgu', 'ncr', 'bgc', 'hwy', 'flr', 'ctr', 'pkwy', 'cpd', 'subd', 'extn'].includes(word)) return true;
   if (word.length < 5) return false;
   if (!/[aeiouy]/.test(word)) return true;
   if (/(.)\1\1/.test(word) || /(.{2,4})\1\1/.test(word) || /^(.{2,4})\1+$/.test(word)) return true;

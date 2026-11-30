@@ -10,12 +10,17 @@ exports.getAllPackages = async (req, res) => {
     const [packages] = await pool.query('SELECT * FROM Packages ORDER BY id ASC');
     let availMainCount = 0;
     let availDessertCount = 0;
+    let totalMainDishes = 0;
+    let totalDessertDishes = 0;
     try {
       const [allDishes] = await pool.query('SELECT id, category FROM Dishes WHERE COALESCE(is_archived, 0) = 0');
       const missingByDish = await buildDishAvailabilityMap();
       for (const d of allDishes || []) {
+        const isDes = String(d.category || '').toLowerCase() === 'dessert';
+        if (isDes) totalDessertDishes += 1;
+        else totalMainDishes += 1;
         if ((missingByDish.get(Number(d.id)) || []).length === 0) {
-          if (String(d.category || '').toLowerCase() === 'dessert') availDessertCount += 1;
+          if (isDes) availDessertCount += 1;
           else availMainCount += 1;
         }
       }
@@ -61,7 +66,7 @@ exports.getAllPackages = async (req, res) => {
 
       const mainLimit = Math.max(0, Number(pkg.main_course_limit) || 0);
       const dessertLimit = Math.max(0, Number(pkg.dessert_limit) || 0);
-      if (mainLimit > 0 && availMainCount > 0 && availMainCount < mainLimit) {
+      if (mainLimit > 0 && totalMainDishes > 0 && availMainCount < Math.min(mainLimit, totalMainDishes)) {
         unavailableItems.push({
           type: 'dish',
           name: 'Available Main Courses',
@@ -70,7 +75,7 @@ exports.getAllPackages = async (req, res) => {
           unit: 'dishes'
         });
       }
-      if (dessertLimit > 0 && availDessertCount > 0 && availDessertCount < dessertLimit) {
+      if (dessertLimit > 0 && totalDessertDishes > 0 && availDessertCount < Math.min(dessertLimit, totalDessertDishes)) {
         unavailableItems.push({
           type: 'dish',
           name: 'Available Desserts',
@@ -312,7 +317,7 @@ exports.deletePackage = async (req, res) => {
 exports.setPopularPackage = async (req, res) => {
   const conn = await pool.getConnection();
   try {
-    const popular = req.body.popular === true;
+    const popular = req.body?.popular === true;
     await conn.beginTransaction();
     const [rows] = await conn.query('SELECT id, name FROM Packages WHERE id=?', [req.params.id]);
     if (!rows.length) {
@@ -348,7 +353,7 @@ exports.setPopularPackage = async (req, res) => {
 
 exports.archivePackage = async (req, res) => {
   try {
-    const archived = req.body.archived === true;
+    const archived = req.body?.archived === true;
     const [current] = await pool.query('SELECT id, name FROM Packages WHERE id=?', [req.params.id]);
     if (!current.length) return res.status(404).json({ error: 'Package not found' });
     if (!archived) {

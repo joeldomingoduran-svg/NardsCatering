@@ -42,7 +42,7 @@ function requireInternalUser(req, res, next) {
 
   try {
     const user = decodeToken(token);
-    if (!user) return res.status(401).json({ error: 'Internal login required.' });
+    if (!user || user.role === 'customer') return res.status(401).json({ error: 'Internal login required.' });
     req.user = user;
     next();
   } catch (error) {
@@ -77,4 +77,17 @@ function requireCustomer(req, res, next) {
   }
 }
 
-module.exports = { createAuthToken, requireInternalUser, requireAdmin, requireManager, requireCustomer };
+function requireAnyUser(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  try {
+    const user = decodeToken(token);
+    if (!user) return res.status(401).json({ error: 'Login required.' });
+    req.user = user;
+    next();
+  } catch (error) {
+    res.status(401).json({ error: 'Invalid login token.' });
+  }
+}
+
+module.exports = { createAuthToken, requireInternalUser, requireAdmin, requireManager, requireCustomer, requireAnyUser };

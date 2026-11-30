@@ -55,7 +55,7 @@ exports.login = async (req, res) => {
 exports.getOwnProfile = async (req, res) => {
   try {
     const [rows] = await pool.query(
-      'SELECT id, name, username, role, profileImage, is_active, created_at FROM StaffUsers WHERE id = ? AND is_active = 1 LIMIT 1',
+      'SELECT id, name, username, role, job_role, profileImage, is_active, created_at FROM StaffUsers WHERE id = ? AND is_active = 1 LIMIT 1',
       [req.user.id]
     );
     if (!rows.length) return res.status(404).json({ error: 'Staff account not found.' });
@@ -78,7 +78,7 @@ exports.updateOwnProfile = async (req, res) => {
     );
 
     const [rows] = await pool.query(
-      'SELECT id, name, username, role, profileImage, is_active, created_at FROM StaffUsers WHERE id = ? AND is_active = 1',
+      'SELECT id, name, username, role, job_role, profileImage, is_active, created_at FROM StaffUsers WHERE id = ? AND is_active = 1',
       [req.user.id]
     );
     if (!rows.length) return res.status(404).json({ error: 'Staff account not found.' });
@@ -217,9 +217,9 @@ exports.updateUser = async (req, res) => {
 
 exports.setStatus = async (req, res) => {
   try {
-    const isActive = req.body.is_active ? 1 : 0;
+    const isActive = req.body?.is_active ? 1 : 0;
     const [result] = await pool.query(
-      'UPDATE StaffUsers SET is_active = ? WHERE id = ? AND role IN (\'staff\', \'manager\')',
+      'UPDATE StaffUsers SET is_active = ? WHERE id = ? AND role <> \'admin\'',
       [isActive, req.params.id]
     );
     if (!result.affectedRows) return res.status(404).json({ error: 'Staff account not found.' });
@@ -231,7 +231,7 @@ exports.setStatus = async (req, res) => {
 
 exports.deleteUser = async (req, res) => {
   try {
-    const [result] = await pool.query('DELETE FROM StaffUsers WHERE id = ? AND role IN (\'staff\', \'manager\')', [req.params.id]);
+    const [result] = await pool.query('DELETE FROM StaffUsers WHERE id = ? AND role <> \'admin\'', [req.params.id]);
     if (!result.affectedRows) return res.status(404).json({ error: 'Staff account not found.' });
     res.json({ message: 'Staff account deleted.' });
   } catch (error) {

@@ -89,7 +89,7 @@ exports.signupClient = async (req, res) => {
       return res.status(400).json({ error: 'Please use a valid Gmail address for your account.' });
     }
     if (!isStrongPassword(password)) {
-      return res.status(400).json({ error: 'Password must be at least 8 characters long and include a special character.' });
+      return res.status(400).json({ error: 'Password must be at least 10 characters long and include uppercase, lowercase, numbers, and special characters.' });
     }
     if (!isValidContact(contact)) {
       return res.status(400).json({ error: 'Contact number must be exactly 11 digits (e.g. 09171234567).' });
@@ -385,24 +385,29 @@ exports.updateClient = async (req, res) => {
     const { name, contact, email, password } = req.body;
     if (!isRealName(name)) return res.status(400).json({ error: 'Enter the client\'s real full name.' });
     if (contact && !isValidContact(contact)) return res.status(400).json({ error: 'Contact number must be exactly 11 digits.' });
-    
-    const updateValues = [name, contact, email];
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!normalizedEmail || !/^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(normalizedEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+
+    const updateValues = [name.trim(), (contact || '').trim() || '+63 000 000 0000', normalizedEmail];
     let query = "UPDATE Clients SET name=?, contact=?, email=?";
-    
+
     if (password) {
       if (!isStrongPassword(password)) return res.status(400).json({ error: 'Password must be at least 10 characters long and include uppercase, lowercase, numbers, and special characters.' });
       const hashedPassword = await hashPassword(password);
       updateValues.push(hashedPassword);
       query += ", password=?";
     }
-    
+
     query += " WHERE id=?";
     updateValues.push(req.params.id);
-    
+
     const [result] = await pool.query(query, updateValues);
     if (result.affectedRows === 0) return res.status(404).json({ error: 'Client not found' });
     res.json({ message: 'Client updated' });
   } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'A client with this email already exists.' });
     res.status(500).json({ error: err.message });
   }
 };

@@ -157,7 +157,7 @@ exports.deleteDish = async (req, res) => {
 
 exports.archiveDish = async (req, res) => {
   try {
-    const archived = req.body.archived === true;
+    const archived = req.body?.archived === true;
     const [current] = await pool.query('SELECT id, name FROM Dishes WHERE id=?', [req.params.id]);
     if (!current.length) return res.status(404).json({ error: 'Dish not found' });
     if (!archived) {

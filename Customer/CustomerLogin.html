@@ -370,7 +370,7 @@
       <input type="password" id="resetPassword" placeholder="New Password" required>
       <label for="resetConfirm">Confirm New Password</label>
       <input type="password" id="resetConfirm" placeholder="Re-enter Password" required>
-      <span class="auth-hint">At least 8 characters with a special character.</span>
+      <span class="auth-hint">At least 10 characters with uppercase, lowercase, a number, and a special character.</span>
       <button type="submit" class="auth-submit" id="resetSubmitBtn">Reset Password</button>
       <a href="#" class="auth-hint backToLogin" style="text-align:center;margin-top:0">Back to login</a>
     </form>
@@ -393,7 +393,7 @@
       <input type="password" id="signupPassword" placeholder="Create Password" required>
       <label for="signupConfirmPassword">Confirm Password</label>
       <input type="password" id="signupConfirmPassword" placeholder="Re-enter Password" required>
-      <span class="auth-hint">Password must be at least 8 characters and include a special character (e.g. ! @ # $).</span>
+      <span class="auth-hint">Password must be at least 10 characters with uppercase, lowercase, a number, and a special character.</span>
       <button type="submit" class="auth-submit" id="signupSubmitBtn">Create Account</button>
     </form>
   </div>
@@ -492,6 +492,10 @@
     e.preventDefault();
     hideError();
     const email = document.getElementById('forgotEmail').value.trim();
+    if (!/^[^\s@]+@gmail\.com$/i.test(email)) {
+      showError('Please enter your registered Gmail address (name@gmail.com).');
+      return;
+    }
     const btn = document.getElementById('forgotSubmitBtn');
     btn.disabled = true;
     try {
@@ -503,6 +507,10 @@
     btn.disabled = false;
   });
 
+  function isStrongClientPassword(pw) {
+    return typeof pw === 'string' && pw.length >= 10 && /[a-z]/.test(pw) && /[A-Z]/.test(pw) && /\d/.test(pw) && /[^A-Za-z0-9]/.test(pw);
+  }
+
   document.getElementById('resetForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     hideError();
@@ -511,8 +519,8 @@
       showError('Passwords do not match.');
       return;
     }
-    if (newPassword.length < 8 || !/[^A-Za-z0-9]/.test(newPassword)) {
-      showError('Password must be at least 8 characters long and include a special character.');
+    if (!isStrongClientPassword(newPassword)) {
+      showError('Password must be at least 10 characters with uppercase, lowercase, a number, and a special character.');
       return;
     }
     const btn = document.getElementById('resetSubmitBtn');
@@ -522,7 +530,11 @@
       document.getElementById('resetForm').reset();
       document.getElementById('loginEmail').value = pendingEmail;
       setActiveTab('login');
-      Swal.fire({ icon: 'success', title: 'Password updated', text: result.message, position: 'center', confirmButtonText: 'OK', confirmButtonColor: '#3A2D1A' });
+      if (typeof Swal !== 'undefined') {
+        Swal.fire({ icon: 'success', title: 'Password updated', text: result.message, position: 'center', confirmButtonText: 'OK', confirmButtonColor: '#3A2D1A' });
+      } else {
+        window.alert(result.message || 'Password updated.');
+      }
     } catch (err) {
       handleErr(err);
     }
@@ -537,7 +549,11 @@
   }
 
   function showError(message) {
-    Swal.fire({ icon: 'error', title: 'Please check', text: message, position: 'center', confirmButtonText: 'OK', confirmButtonColor: '#3A2D1A' });
+    if (typeof Swal !== 'undefined') {
+      Swal.fire({ icon: 'error', title: 'Please check', text: message, position: 'center', confirmButtonText: 'OK', confirmButtonColor: '#3A2D1A' });
+    } else {
+      window.alert(message);
+    }
   }
 
   function showLimit(message) {
@@ -664,8 +680,8 @@
       showError('Please enter your real first and last name. Random letters are not accepted.');
       return;
     }
-    if (!/^09\d{9}$/.test(contact)) {
-      showError('Contact number must be exactly 11 digits (e.g. 09171234567).');
+    if (!/^09\d{9}$/.test(contact) || /^09(\d)\1{8}$/.test(contact) || /^09(012345678|987654321)$/.test(contact)) {
+      showError('Enter a valid 11-digit Philippine mobile number starting with 09 (e.g. 09171234567).');
       return;
     }
     if (!EMAIL_FORMAT.test(email)) {
@@ -676,8 +692,8 @@
       showError('Please use a Gmail address (name@gmail.com).');
       return;
     }
-    if (password.length < 8 || !/[^A-Za-z0-9]/.test(password)) {
-      showError('Password must be at least 8 characters long and include a special character.');
+    if (!isStrongClientPassword(password)) {
+      showError('Password must be at least 10 characters with uppercase, lowercase, a number, and a special character.');
       return;
     }
     if (password !== confirmPassword) {

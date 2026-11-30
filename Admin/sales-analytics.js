@@ -157,7 +157,7 @@ function collectMoneyOutEntries(dateInRange) {
   salesMovementsCache.forEach(mv => {
     const qty = Number(mv.change_qty) || 0;
     const itemType = String(mv.item_type || '').toLowerCase();
-    if (qty <= 0 || itemType !== 'inventory') return;
+    if (qty <= 0 || (itemType !== 'inventory' && itemType !== 'ingredient')) return;
     const d = String(mv.created_at || mv.createdAt || '').slice(0, 10);
     if (!dateInRange(d)) return;
     const unitCost = costLookup.get(String(mv.item_id)) ?? costLookup.get('name:' + String(mv.item_name || '').toLowerCase()) ?? 0;

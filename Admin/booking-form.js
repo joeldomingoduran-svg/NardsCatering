@@ -16,6 +16,11 @@
     };
     if (booking.addGuests !== undefined) payload.additionalGuests = booking.addGuests;
     if (booking.distanceKm !== undefined) payload.distanceKm = booking.distanceKm;
+    var coords = window._teamBookingCoords;
+    if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
+      payload.venueLat = coords.lat;
+      payload.venueLng = coords.lng;
+    }
     var response;
     try {
       response = await fetch('/bookings/internal', {
@@ -43,9 +48,21 @@
     return (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0);
   };
 
+  function manilaDateStr(offsetDays) {
+    var parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Manila',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date()).split('-').map(Number);
+    var d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + (Number(offsetDays) || 0)));
+    return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
+  }
   function todayStr() {
-    var d = new Date();
-    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    return manilaDateStr(0);
+  }
+  function minBookingStr() {
+    return manilaDateStr(3);
   }
   function toMinutes(t) {
     var m = /^(\d{2}):(\d{2})/.exec(t || '');
@@ -130,8 +147,15 @@
     if (!input || !input.value) return true;
     var original = editingBooking();
     var unchanged = original && original.date === input.value;
-    var ok = unchanged || input.value >= todayStr();
-    if (show || ok) setError(input, ok ? '' : 'Past dates cannot be selected. Choose today or a later date.');
+    var minDate = minBookingStr();
+    var ok = unchanged || input.value >= minDate;
+    var msg = '';
+    if (!ok) {
+      msg = input.value < todayStr()
+        ? 'Past dates cannot be selected. Choose a date at least 3 days from today.'
+        : 'Bookings require at least 3 days advance notice (earliest: ' + minDate + ').';
+    }
+    if (show || ok) setError(input, msg);
     return ok;
   }
 
@@ -374,7 +398,7 @@
       $('bk-addon-list').querySelectorAll('input[type="checkbox"]').forEach(function (c) { c.checked = false; });
     }
     var date = $('bk-date'), time = $('bk-time');
-    if (date) date.min = todayStr();
+    if (date) date.min = editingBooking() ? todayStr() : minBookingStr();
     if (time) { hint(time, 'Type or choose a time between ' + fmt12(OPEN) + ' and ' + fmt12(CLOSE) + '.'); }
     var email = $('bk-email');
     if (email) email.setAttribute('autocomplete', 'off');
@@ -404,7 +428,12 @@
         }).then(function (r) { return r.json(); }).then(function (out) {
           if (out && out.valid && typeof out.distanceKm === 'number' && $('bk-distance')) {
             $('bk-distance').value = out.distanceKm;
+            window._teamBookingCoords = (out.lat != null && out.lon != null)
+              ? { lat: Number(out.lat), lng: Number(out.lon) }
+              : null;
             recalc();
+          } else {
+            window._teamBookingCoords = null;
           }
           updateVenueMapLink(addr, out);
         }).catch(function () {});

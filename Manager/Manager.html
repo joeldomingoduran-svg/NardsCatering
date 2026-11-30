@@ -1203,7 +1203,9 @@ async function changeOwnPassword() {
   const setMessage = (text, ok) => { msg.textContent = text; msg.style.color = ok ? 'var(--success)' : 'var(--danger)'; };
   const currentPassword = document.getElementById('current-password').value;
   const newPassword = document.getElementById('new-password').value;
-  if (newPassword.length < 6) return setMessage('New password must be at least 6 characters.', false);
+  if (!currentPassword || newPassword.length < 10 || !/[a-z]/.test(newPassword) || !/[A-Z]/.test(newPassword) || !/\d/.test(newPassword) || !/[^A-Za-z0-9]/.test(newPassword)) {
+    return setMessage('New password must be at least 10 characters with uppercase, lowercase, a number, and a special character.', false);
+  }
   if (newPassword !== document.getElementById('confirm-password').value) return setMessage('Passwords do not match.', false);
   try {
     const res = await fetch(`${API}/staff/change-password`, {
@@ -1396,7 +1398,9 @@ async function openBookingModal(idx) {
   } catch(e) {}
 
   const sel = document.getElementById('bk-package');
-  sel.innerHTML = '<option value="">Select package...</option>' + (packagesList.length ? packagesList : data.menus).map(m => `<option value="${m.name}">${m.name} (₱${Number(m.price).toLocaleString('en-PH')})</option>`).join('');
+  const editingPkg = editIdx.booking >= 0 ? data.bookings[editIdx.booking]?.package : '';
+  const activePkgs = (packagesList.length ? packagesList : data.menus).filter(m => !Number(m.is_archived || m.archived) || (editingPkg && m.name === editingPkg));
+  sel.innerHTML = '<option value="">Select package...</option>' + activePkgs.map(m => `<option value="${m.name}">${m.name} (₱${Number(m.price).toLocaleString('en-PH')})</option>`).join('');
   if (editIdx.booking >= 0) {
     const booking = data.bookings[editIdx.booking];
     document.getElementById('bk-client').value = booking.client || '';

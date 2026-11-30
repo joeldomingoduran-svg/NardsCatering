@@ -20,7 +20,14 @@ function parseIngredientInput(body = {}) {
     ? Math.max(0, Math.trunc(Number(goodLevelRaw) || 0))
     : Math.max(threshold * 3, 1);
   const is_perishable = body.is_perishable ? 1 : 0;
-  const rawExp = String(body.expiry_date ?? body.expiryDate ?? '').trim();
+  const rawExpVal = body.expiry_date ?? body.expiryDate ?? '';
+  let rawExp = '';
+  if (rawExpVal instanceof Date && !Number.isNaN(rawExpVal.getTime())) {
+    rawExp = rawExpVal.toISOString().slice(0, 10);
+  } else {
+    rawExp = String(rawExpVal || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}T/.test(rawExp)) rawExp = rawExp.slice(0, 10);
+  }
   const expiry_date = /^\d{4}-\d{2}-\d{2}$/.test(rawExp) ? rawExp : null;
   const cost_per_unit = Math.max(0, Math.round((Number(body.cost_per_unit ?? body.costPerUnit ?? 0) || 0) * 100) / 100);
   const supplier = String(body.supplier || '').trim().slice(0, 120) || null;
@@ -243,7 +250,7 @@ exports.deleteInventory = async (req, res) => {
 
 exports.archiveInventory = async (req, res) => {
   try {
-    const archived = req.body.archived === true;
+    const archived = req.body?.archived === true;
     const [current] = await pool.query('SELECT id, name FROM Inventory WHERE id=?', [req.params.id]);
     if (!current.length) return res.status(404).json({ error: 'Inventory item not found' });
     if (!archived) {
