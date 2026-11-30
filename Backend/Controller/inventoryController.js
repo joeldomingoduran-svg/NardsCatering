@@ -16,6 +16,23 @@ const {
   recordPurchaseExpense
 } = require('../Model/purchaseExpenses');
 
+let _batchMod = null;
+function batchesHelper() {
+  if (_batchMod) return _batchMod;
+  try {
+    _batchMod = require('../Model/inventoryBatches');
+  } catch (e) {
+    _batchMod = {
+      ensureInitialBatchIfEmpty: async () => {},
+      addBatchLot: async () => null,
+      consumeBatchesFEFO: async () => [],
+      restoreToBatches: async () => {},
+      getBatchesMap: async () => new Map()
+    };
+  }
+  return _batchMod;
+}
+
 function parseBoolFlag(v) {
   return v === true || v === 1 || String(v || '').toLowerCase() === 'true' || String(v || '') === '1';
 }
@@ -58,7 +75,25 @@ function parseIngredientInput(body = {}) {
 exports.getAllInventory = async (req, res) => {
   try {
     const [rows] = await pool.query('SELECT * FROM Inventory ORDER BY id DESC');
-    res.json(rows);
+    const batchesMap = await batchesHelper().getBatchesMap(pool);
+    res.json(rows.map((r) => ({ ...r, batches: batchesMap.get(Number(r.id)) || [] })));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+exports.getBatches = async (req, res) => {
+  try {
+    const [itemRows] = await pool.query('SELECT * FROM Inventory WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!itemRows.length) return res.status(404).json({ error: 'Inventory item not found' });
+    await batchesHelper().ensureInitialBatchIfEmpty(pool, itemRows[0]);
+    const [batches] = await pool.query(
+      `SELECT * FROM inventory_batches
+       WHERE inventory_id = ?
+       ORDER BY (qty_remaining > 0) DESC, (expiry_date IS NULL) ASC, expiry_date ASC, received_at ASC, id ASC`,
+      [req.params.id]
+    );
+    res.json({ inventoryId: Number(req.params.id), name: itemRows[0].name, unit: itemRows[0].unit, batches });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -114,6 +149,16 @@ exports.createInventory = async (req, res) => {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [parsed.name, parsed.category, parsed.quantity, parsed.unit, parsed.threshold, parsed.good_level, parsed.is_perishable, parsed.expiry_date, parsed.cost_per_unit, parsed.supplier]
     );
+    if (parsed.quantity > 0) {
+      await batchesHelper().addBatchLot(pool, {
+        inventoryId: result.insertId,
+        qty: parsed.quantity,
+        unitCost: parsed.cost_per_unit,
+        expiryDate: parsed.expiry_date,
+        supplier: parsed.supplier,
+        notes: pMeta.recordPurchase && actualPurchaseTotal > 0 ? 'Initial purchase lot' : 'Initial stock lot'
+      });
+    }
     const movId = await recordMovement(pool, {
       itemType: 'ingredient',
       itemId: result.insertId,
@@ -155,7 +200,8 @@ exports.getInventoryById = async (req, res) => {
   try {
     const [rows] = await pool.query('SELECT * FROM Inventory WHERE id = ?', [req.params.id]);
     if (rows.length === 0) return res.status(404).json({ error: 'Inventory item not found' });
-    res.json(rows[0]);
+    const batchesMap = await batchesHelper().getBatchesMap(pool);
+    res.json({ ...rows[0], batches: batchesMap.get(Number(rows[0].id)) || [] });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -220,6 +266,23 @@ exports.updateInventory = async (req, res) => {
     );
     if (parsed.quantity !== prevQty) {
       const diff = parsed.quantity - prevQty;
+      if (diff > 0) {
+        await batchesHelper().ensureInitialBatchIfEmpty(pool, prev);
+        await batchesHelper().addBatchLot(pool, {
+          inventoryId: Number(req.params.id),
+          qty: diff,
+          unitCost: parsed.cost_per_unit,
+          expiryDate: parsed.expiry_date,
+          supplier: parsed.supplier,
+          notes: req.body.reason || `Restocked (+${diff})`
+        });
+      } else {
+        await batchesHelper().consumeBatchesFEFO(pool, {
+          inventoryId: Number(req.params.id),
+          qty: Math.abs(diff),
+          fallbackItem: prev
+        });
+      }
       await recordMovement(pool, {
         itemType: 'ingredient',
         itemId: req.params.id,
@@ -301,9 +364,21 @@ exports.purchaseInventory = async (req, res) => {
     }
     const prevQty = Math.trunc(Number(locked[0].quantity) || 0);
     const newQty = prevQty + qty;
+    await batchesHelper().ensureInitialBatchIfEmpty(conn, locked[0]);
+    const lotId = await batchesHelper().addBatchLot(conn, {
+      inventoryId: item.id,
+      qty,
+      unitCost: effectiveUnitCost,
+      expiryDate: expiryDate || null,
+      supplier,
+      notes: notes || 'Purchased lot'
+    });
+    const nextExpiry = typeof batchesHelper().syncEarliestExpiryDate === 'function'
+      ? await batchesHelper().syncEarliestExpiryDate(conn, item.id)
+      : null;
     await conn.query(
       'UPDATE Inventory SET quantity=?, cost_per_unit=?, supplier=?, expiry_date=?, updated_at=NOW() WHERE id=?',
-      [newQty, effectiveUnitCost > 0 ? effectiveUnitCost : locked[0].cost_per_unit, supplier, expiryDate || null, item.id]
+      [newQty, effectiveUnitCost > 0 ? effectiveUnitCost : locked[0].cost_per_unit, supplier, nextExpiry || expiryDate || null, item.id]
     );
     const movId = await recordMovement(conn, {
       itemType: 'ingredient',
@@ -312,7 +387,7 @@ exports.purchaseInventory = async (req, res) => {
       changeQty: qty,
       previousQty: prevQty,
       newQty,
-      reason: `Purchased (+${qty} ${locked[0].unit || 'pcs'} @ ₱${effectiveUnitCost.toLocaleString('en-PH')})${notes ? ' · ' + notes : ''}`,
+      reason: `Purchased (+${qty} ${locked[0].unit || 'pcs'} @ ₱${effectiveUnitCost.toLocaleString('en-PH')}${expiryDate ? ', exp ' + expiryDate : ''})${notes ? ' · ' + notes : ''}`,
       actor: req.user?.username || 'system'
     });
     const dessertLinked = await isInventoryDessertLinked(conn, item.id);
@@ -339,7 +414,9 @@ exports.purchaseInventory = async (req, res) => {
     res.status(201).json({
       message: `Purchased ${qty} ${locked[0].unit || 'pcs'} of ${locked[0].name} and recorded ₱${actualTotal.toLocaleString('en-PH')} in Money Out.`,
       inventoryId: item.id,
+      batchId: lotId,
       newQuantity: newQty,
+      earliestExpiryDate: nextExpiry || expiryDate || null,
       expenseId,
       expenseAmount: actualTotal
     });
@@ -369,7 +446,7 @@ exports.disposeInventory = async (req, res) => {
         targetType: 'ingredient',
         targetId: item.id,
         itemName: item.name,
-        payload: { quantity: disposeQty, reason },
+        payload: { quantity: disposeQty, reason, batchId: req.body?.batchId || null },
         summary: `Dispose ${disposeQty} ${item.unit || 'pcs'} of "${item.name}" (${reason})`,
         user: req.user
       });
@@ -379,6 +456,12 @@ exports.disposeInventory = async (req, res) => {
 
     const newQty = Math.max(0, currentQty - disposeQty);
     await pool.query('UPDATE Inventory SET quantity = ?, updated_at = NOW() WHERE id = ?', [newQty, item.id]);
+    const consumedLots = await batchesHelper().consumeBatchesFEFO(pool, {
+      inventoryId: item.id,
+      qty: disposeQty,
+      batchId: req.body?.batchId || null,
+      fallbackItem: item
+    });
     await recordMovement(pool, {
       itemType: 'ingredient',
       itemId: item.id,
@@ -386,10 +469,12 @@ exports.disposeInventory = async (req, res) => {
       changeQty: -disposeQty,
       previousQty: currentQty,
       newQty,
-      reason,
+      reason: consumedLots.length
+        ? `${reason} (FEFO: ${consumedLots.map((l) => `${l.batchCode || 'lot'}${l.expiryDate ? ' exp ' + l.expiryDate : ''}`).join(', ')})`
+        : reason,
       actor: req.user?.username || 'system'
     });
-    res.json({ message: `Disposed ${disposeQty} ${item.unit || ''} of ${item.name}.` });
+    res.json({ message: `Disposed ${disposeQty} ${item.unit || ''} of ${item.name}.`, consumedLots });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -519,6 +604,16 @@ exports.reviewApproval = async (req, res) => {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
             [payload.name, payload.category || 'Other', payload.quantity || 0, payload.unit || 'pcs', payload.threshold || 0, payload.good_level || 0, payload.is_perishable ? 1 : 0, payload.expiry_date || null, payload.cost_per_unit || 0, payload.supplier || null]
           );
+          if (Number(payload.quantity) > 0) {
+            await batchesHelper().addBatchLot(conn, {
+              inventoryId: ins.insertId,
+              qty: Number(payload.quantity) || 0,
+              unitCost: Number(payload.cost_per_unit) || 0,
+              expiryDate: payload.expiry_date || null,
+              supplier: payload.supplier || null,
+              notes: payload.recordPurchase ? 'Initial purchase lot (Admin approved)' : 'Initial stock lot (Admin approved)'
+            });
+          }
           const movId = await recordMovement(conn, {
             itemType: 'ingredient', itemId: ins.insertId, itemName: payload.name,
             changeQty: Number(payload.quantity) || 0, previousQty: 0, newQty: Number(payload.quantity) || 0,
@@ -554,14 +649,26 @@ exports.reviewApproval = async (req, res) => {
           const unitCost = Number(payload.unit_cost) > 0 ? Number(payload.unit_cost) : Number(cur[0].cost_per_unit) || 0;
           const supplier = payload.supplier !== undefined ? payload.supplier : cur[0].supplier;
           const expDate = payload.expiry_date || cur[0].expiry_date;
+          await batchesHelper().ensureInitialBatchIfEmpty(conn, cur[0]);
+          await batchesHelper().addBatchLot(conn, {
+            inventoryId: cur[0].id,
+            qty: addQty,
+            unitCost,
+            expiryDate: expDate || null,
+            supplier: supplier || null,
+            notes: payload.notes || 'Purchased lot (Admin approved)'
+          });
+          const nextExp = typeof batchesHelper().syncEarliestExpiryDate === 'function'
+            ? await batchesHelper().syncEarliestExpiryDate(conn, cur[0].id)
+            : null;
           await conn.query(
             'UPDATE Inventory SET quantity=?, cost_per_unit=?, supplier=?, expiry_date=?, updated_at=NOW() WHERE id=?',
-            [newQty, unitCost, supplier || null, expDate || null, cur[0].id]
+            [newQty, unitCost, supplier || null, nextExp || expDate || null, cur[0].id]
           );
           const movId = await recordMovement(conn, {
             itemType: 'ingredient', itemId: cur[0].id, itemName: cur[0].name,
             changeQty: addQty, previousQty: prevQty, newQty,
-            reason: `Purchased (+${addQty} ${cur[0].unit || 'pcs'}) (Admin approved)`,
+            reason: `Purchased (+${addQty} ${cur[0].unit || 'pcs'}${expDate ? ', exp ' + expDate : ''}) (Admin approved)`,
             actor: actorLabel
           });
           const dessertLinked = await isInventoryDessertLinked(conn, cur[0].id);
@@ -585,7 +692,7 @@ exports.reviewApproval = async (req, res) => {
             actor: actorLabel
           });
         } else if (reqRow.action_type === 'update' || reqRow.action_type === 'restock') {
-          const [cur] = await conn.query('SELECT quantity FROM Inventory WHERE id=? LIMIT 1', [reqRow.target_id]);
+          const [cur] = await conn.query('SELECT * FROM Inventory WHERE id=? LIMIT 1', [reqRow.target_id]);
           if (!cur.length) { await conn.rollback(); return res.status(404).json({ error: 'Target ingredient no longer exists.' }); }
           const prevQty = Math.trunc(Number(cur[0].quantity) || 0);
           const newQty = Math.trunc(Number(payload.quantity) || 0);
@@ -595,6 +702,23 @@ exports.reviewApproval = async (req, res) => {
           );
           if (newQty !== prevQty) {
             const diff = newQty - prevQty;
+            if (diff > 0) {
+              await batchesHelper().ensureInitialBatchIfEmpty(conn, cur[0]);
+              await batchesHelper().addBatchLot(conn, {
+                inventoryId: reqRow.target_id,
+                qty: diff,
+                unitCost: Number(payload.cost_per_unit) || 0,
+                expiryDate: payload.expiry_date || null,
+                supplier: payload.supplier || null,
+                notes: (payload.reason || `Restocked (+${diff})`) + ' (Admin approved)'
+              });
+            } else {
+              await batchesHelper().consumeBatchesFEFO(conn, {
+                inventoryId: reqRow.target_id,
+                qty: Math.abs(diff),
+                fallbackItem: cur[0]
+              });
+            }
             await recordMovement(conn, {
               itemType: 'ingredient', itemId: reqRow.target_id, itemName: payload.name,
               changeQty: diff, previousQty: prevQty, newQty,
@@ -603,12 +727,18 @@ exports.reviewApproval = async (req, res) => {
             });
           }
         } else if (reqRow.action_type === 'dispose') {
-          const [cur] = await conn.query('SELECT quantity, name FROM Inventory WHERE id=? LIMIT 1', [reqRow.target_id]);
+          const [cur] = await conn.query('SELECT * FROM Inventory WHERE id=? LIMIT 1', [reqRow.target_id]);
           if (!cur.length) { await conn.rollback(); return res.status(404).json({ error: 'Target ingredient no longer exists.' }); }
           const prevQty = Math.trunc(Number(cur[0].quantity) || 0);
           const disp = Math.min(prevQty, Math.trunc(Number(payload.quantity) || 0));
           const newQty = Math.max(0, prevQty - disp);
           await conn.query('UPDATE Inventory SET quantity=?, updated_at=NOW() WHERE id=?', [newQty, reqRow.target_id]);
+          await batchesHelper().consumeBatchesFEFO(conn, {
+            inventoryId: reqRow.target_id,
+            qty: disp,
+            batchId: payload.batchId || null,
+            fallbackItem: cur[0]
+          });
           await recordMovement(conn, {
             itemType: 'ingredient', itemId: reqRow.target_id, itemName: cur[0].name,
             changeQty: -disp, previousQty: prevQty, newQty,

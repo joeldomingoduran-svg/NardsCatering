@@ -2639,12 +2639,47 @@ async function renderCustomerBookings() {
           </div>
           ${paymentSectionHtml(booking)}
           ${requestSectionHtml(booking)}
+          <div style="margin-top:10px;display:flex;justify-content:flex-end">
+            <button type="button" class="cust-req-btn cust-contract-btn" data-contract-id="${booking.id}" style="background:#fff;border:1px solid #d4af37;color:#785319;font-size:12px;padding:6px 12px;border-radius:7px;cursor:pointer">Contract / Invoice (PDF)</button>
+          </div>
         </div>
       `;
     }).join('');
   } catch (error) {
     container.innerHTML = '<div class="customer-booking-empty">Unable to load your bookings. Please try again later.</div>';
   }
+}
+
+function openCustomerContractWindow(docData) {
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const php = (n) => '₱' + Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const b = docData.booking || {};
+  const p = docData.pricing || {};
+  const payRows = Array.isArray(docData.payments) ? docData.payments : [];
+  const win = window.open('', '_blank', 'width=860,height=780');
+  if (!win) { alert('Please allow pop-ups to print or save your Contract / Invoice as PDF.'); return; }
+  const payHtml = payRows.length
+    ? payRows.map((it) => `<tr><td>${esc(String(it.paid_at || '').slice(0, 10) || '—')}</td><td>${esc(String(it.payment_kind || 'payment').replace(/_/g, ' ').toUpperCase())}</td><td>${esc(String(it.method || 'gcash').toUpperCase())}</td><td>${esc(it.reference_no || '—')}</td><td>${esc(String(it.status || '').toUpperCase())}</td><td style="text-align:right">${esc(php(it.amount))}</td></tr>`).join('')
+    : '<tr><td colspan="6" style="text-align:center;color:#666">No verified payment entries recorded yet.</td></tr>';
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Service Contract &amp; Invoice - ${esc(docData.contractNumber)}</title>
+    <style>body{font-family:Segoe UI,Arial,sans-serif;color:#222;margin:28px;line-height:1.45}.hdr{display:flex;justify-content:space-between;border-bottom:2px solid #8d6a36;padding-bottom:10px;margin-bottom:16px}.brand{font-size:22px;font-weight:700;color:#6c4f24}.box{border:1px solid #ddd;border-radius:8px;padding:12px;margin-bottom:14px}.box h3{margin:0 0 8px;font-size:13px;color:#6c4f24;text-transform:uppercase}table{width:100%;border-collapse:collapse;font-size:13px}td,th{border:1px solid #ddd;padding:6px 8px}th{background:#faf7f2;text-align:left}.tot{font-size:15px;font-weight:700}@media print{button{display:none!important}}</style></head><body>
+    <div class="hdr"><div><div class="brand">Nard's Catering &amp; Setup Services</div><div>Official Service Contract &amp; Billing Invoice</div></div><div style="text-align:right;font-size:12px"><strong>${esc(docData.contractNumber)}</strong><br>Status: ${esc(String(b.status || '').toUpperCase())}<br>Issued: ${esc(new Date().toLocaleDateString('en-PH'))}</div></div>
+    <div class="box"><h3>Client &amp; Event Details</h3><p style="margin:0;font-size:13px"><strong>Client:</strong> ${esc(b.clientName)} (${esc(b.phone || '')})<br><strong>Event:</strong> ${esc(b.eventType)} &mdash; ${esc(b.package)} (${esc(b.guests || 0)} guests)<br><strong>Date &amp; Time:</strong> ${esc(String(b.eventDate || '').slice(0, 10))} ${esc(String(b.eventTime || '').slice(0, 5))}<br><strong>Venue:</strong> ${esc(b.address)}</p></div>
+    <div class="box"><h3>Itemized Billing Breakdown</h3><table><tbody>
+      <tr><td>Package Contract (${esc(b.package)} &middot; ${esc(b.guests || 0)} pax)</td><td style="text-align:right">${esc(php(p.adjustedPkgPrice))}</td></tr>
+      ${Number(p.addGuestsCost) > 0 ? `<tr><td>Additional Guests (${esc(p.addGuestsCount)} pax)</td><td style="text-align:right">${esc(php(p.addGuestsCost))}</td></tr>` : ''}
+      ${Number(p.additionalCost) > 0 ? `<tr><td>Extra Menu / Requests</td><td style="text-align:right">${esc(php(p.additionalCost))}</td></tr>` : ''}
+      <tr><td>Delivery &amp; Transport Fee${Number(p.distanceKm) > 0 ? ` (${esc(p.distanceKm)} km)` : ''}</td><td style="text-align:right">${esc(php(p.transportFee))}</td></tr>
+      ${Number(p.damageFeeAmount) > 0 ? `<tr><td>Damage / Conflict Fee</td><td style="text-align:right">${esc(php(p.damageFeeAmount))}</td></tr>` : ''}
+      <tr class="tot"><td>Total Contract Amount</td><td style="text-align:right">${esc(php(p.contractTotal))}</td></tr>
+      <tr><td style="color:#15803d;font-weight:600">Total Verified Cash Collected</td><td style="text-align:right;color:#15803d;font-weight:600">-${esc(php(p.totalPaid))}</td></tr>
+      <tr class="tot"><td style="color:${Number(p.remainingBalance) > 0 ? '#b42318' : '#15803d'}">Remaining Balance Due</td><td style="text-align:right;color:${Number(p.remainingBalance) > 0 ? '#b42318' : '#15803d'}">${esc(php(p.remainingBalance))}</td></tr>
+    </tbody></table></div>
+    <div class="box"><h3>Payment History</h3><table><thead><tr><th>Date</th><th>Type</th><th>Method</th><th>Reference No.</th><th>Status</th><th style="text-align:right">Amount</th></tr></thead><tbody>${payHtml}</tbody></table></div>
+    <div class="box"><h3>Terms &amp; Acceptance Snapshot</h3><p style="margin:0;font-size:12px;color:#555">Terms Version: <strong>${esc(b.termsVersion || 'Current')}</strong>${b.termsAcceptedAt ? ' &middot; Accepted: ' + esc(String(b.termsAcceptedAt).slice(0, 16).replace('T', ' ')) : ''}<br>${esc(docData.termsText || '20% reservation down payment is non-refundable upon cancellation within 3 days of the event. Client agrees to settle remaining balance and assume responsibility for lost or damaged catering equipment.')}</p></div>
+    <div style="text-align:right;margin-top:12px"><button onclick="window.print()" style="padding:8px 16px;background:#8d6a36;color:#fff;border:0;border-radius:6px;cursor:pointer">Print / Save as PDF</button></div>
+    </body></html>`);
+  win.document.close();
 }
 
 function clearReceiptPreview() {
@@ -2672,7 +2707,21 @@ function clearReceiptPreview() {
   }
 
   const list = document.getElementById('customerBookingsList');
-  list.addEventListener('click', (e) => {
+  list.addEventListener('click', async (e) => {
+    const contractBtn = e.target.closest('.cust-contract-btn');
+    if (contractBtn) {
+      const id = contractBtn.dataset.contractId;
+      const token = sessionStorage.getItem('nards_customer_token') || '';
+      try {
+        const res = await fetch('/bookings/' + encodeURIComponent(id) + '/print-docs', {
+          headers: token ? { Authorization: 'Bearer ' + token } : {}
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { alert(data.error || 'Could not load contract/invoice.'); return; }
+        openCustomerContractWindow(data);
+      } catch (err) { alert('Could not load contract/invoice.'); }
+      return;
+    }
     const payBtn = e.target.closest('.pay-open-btn');
     if (payBtn) { openPayModal(payBtn.dataset.payId); return; }
     const reqBtn = e.target.closest('[data-req]');

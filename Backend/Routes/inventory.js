@@ -12,6 +12,7 @@ router.get('/approvals', requireInternalUser, requireAdmin, inventoryController.
 router.patch('/approvals/:id', requireInternalUser, requireAdmin, inventoryController.reviewApproval);
 router.get('/', inventoryController.getAllInventory);
 router.post('/', ...canManage, inventoryController.createInventory);
+router.get('/:id/batches', inventoryController.getBatches);
 router.post('/:id/purchase', ...canManage, inventoryController.purchaseInventory);
 router.post('/:id/dispose', ...canManage, inventoryController.disposeInventory);
 router.get('/:id', inventoryController.getInventoryById);

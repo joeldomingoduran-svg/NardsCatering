@@ -29,6 +29,7 @@ router.patch('/:id/payments/:paymentId', ...canManage, bookingsController.verify
 router.patch('/:id/request/resolve', ...canManage, bookingsController.resolveRequest);
 router.get('/:id/assets', requireInternalUser, bookingsController.getBookingAssets);
 router.put('/:id/assets', ...canManage, bookingsController.setBookingAssets);
+router.get('/:id/print-docs', requireAnyUser, bookingsController.getBookingPrintDocs);
 router.get('/:id', requireAnyUser, bookingsController.getBookingById);
 router.patch('/:id/status', ...canManage, bookingsController.updateBookingStatus);
 router.patch('/:id/archive', ...canManage, bookingsController.archiveBooking);

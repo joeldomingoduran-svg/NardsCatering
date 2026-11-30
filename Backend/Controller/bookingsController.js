@@ -8,6 +8,23 @@ const calculateTransportFeeFromAddress = addressModel.calculateTransportFeeFromA
 const resolveAddressWithMaps = addressModel.resolveAddressWithMaps;
 const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY || 'sk_missing_key');
 
+let _invBatchMod = null;
+function batchesHelper() {
+  if (_invBatchMod) return _invBatchMod;
+  try {
+    _invBatchMod = require('../Model/inventoryBatches');
+  } catch (e) {
+    _invBatchMod = {
+      ensureInitialBatchIfEmpty: async () => {},
+      addBatchLot: async () => null,
+      consumeBatchesFEFO: async () => [],
+      restoreToBatches: async () => {},
+      getBatchesMap: async () => new Map()
+    };
+  }
+  return _invBatchMod;
+}
+
 const TERMS_VERSION = '2026-10-15';
 const MAX_EVENTS_PER_DAY = 2;
 const MIN_BOOKING_LEAD_DAYS = 3;
@@ -1062,6 +1079,23 @@ async function adjustPackageStocks(conn, packageName, direction, bookingId = nul
       const newQty = direction < 0 ? Math.max(0, prev - deduct) : prev + qty;
       const delta = newQty - prev;
       await conn.query('UPDATE Inventory SET quantity = ? WHERE id = ?', [newQty, r.inventory_id]);
+      let lotNote = '';
+      if (direction < 0 && deduct > 0) {
+        const lots = await batchesHelper().consumeBatchesFEFO(conn, {
+          inventoryId: r.inventory_id,
+          qty: deduct,
+          fallbackItem: { id: r.inventory_id, quantity: prev }
+        });
+        if (lots.length) {
+          lotNote = ` [FEFO: ${lots.map((l) => `${l.batchCode || 'lot'}${l.expiryDate ? ' exp ' + l.expiryDate : ''} x${l.qtyTaken}`).join(', ')}]`;
+        }
+      } else if (direction > 0 && qty > 0) {
+        await batchesHelper().restoreToBatches(conn, {
+          inventoryId: r.inventory_id,
+          qty,
+          notes: `Restored from cancelled Booking #${bookingId || ''}`
+        });
+      }
       if (delta !== 0) {
         await recordBookingStockMovement(conn, {
           itemType: 'ingredient',
@@ -1071,7 +1105,7 @@ async function adjustPackageStocks(conn, packageName, direction, bookingId = nul
           previousQty: prev,
           newQty,
           reason: direction < 0
-            ? `Booking #${bookingId || ''} confirmed${prev < qty ? ` (shortage: needed ${qty})` : ''}`
+            ? `Booking #${bookingId || ''} confirmed${prev < qty ? ` (shortage: needed ${qty})` : ''}${lotNote}`
             : `Booking #${bookingId || ''} cancelled (stock restored)`,
           bookingId,
           actor
@@ -2042,6 +2076,238 @@ exports.verifyBookingPayment = async (req, res) => {
     }
     await writeAudit(req.user, `Payment ${decision}`, 'bookings', booking.id, `Payment #${req.params.paymentId} marked ${decision}`);
     res.json({ message: `Payment marked ${decision}.`, ...ledger });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+exports.getBookingPrintDocs = async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM Bookings WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Booking not found.' });
+    const booking = rows[0];
+    const isCustomer = req.user?.role === 'customer';
+    if (isCustomer && String(booking.email || '').trim().toLowerCase() !== String(req.user.username || '').trim().toLowerCase()) {
+      return res.status(403).json({ error: 'Access denied.' });
+    }
+
+    let pkg = null;
+    try {
+      const [pkgRows] = await pool.query('SELECT * FROM Packages WHERE name = ? ORDER BY id DESC LIMIT 1', [booking.package || '']);
+      if (pkgRows.length) pkg = pkgRows[0];
+    } catch (e) {}
+
+    let payRows = [];
+    try {
+      const [led] = await pool.query('SELECT * FROM booking_payments WHERE booking_id = ? ORDER BY paid_at ASC, id ASC', [booking.id]);
+      payRows = led || [];
+    } catch (e) {}
+    const ledger = summarizeBookingLedger(booking, payRows, pkg);
+
+    const basePax = pkg ? (Number(pkg.max_guests) || Number(pkg.min_guests) || 0) : 0;
+    const guestsCount = Number(booking.guests) || 0;
+    const addGuests = Math.max(0, Math.trunc(Number(booking.additional_guests) || 0));
+    const pkgPrice = pkg ? Number(pkg.price) || 0 : 0;
+    const pricing = pkgPrice > 0
+      ? computePackageGuestPricing(pkgPrice, basePax, (basePax > 0 && guestsCount > 0) ? guestsCount : null, addGuests)
+      : { adjustedPkgPrice: ledger.contractTotal, addGuestsCost: 0, basePax, deductionAmount: 0 };
+    const paxScale = (basePax > 0 && guestsCount > 0)
+      ? Math.round((guestsCount / basePax) * 1000) / 1000
+      : 1;
+
+    let termsText = '';
+    try {
+      const [setRows] = await pool.query("SELECT settingValue FROM Settings WHERE settingKey IN ('terms_conditions', 'terms', 'termsText') LIMIT 1");
+      if (setRows.length) termsText = String(setRows[0].settingValue || '');
+    } catch (e) {}
+
+    const contractNumber = `NC-${String(booking.eventDate || new Date().toISOString()).slice(0, 4)}-${String(booking.id).padStart(4, '0')}`;
+    const docPayload = {
+      contractNumber,
+      booking: {
+        id: booking.id,
+        clientName: booking.clientName,
+        phone: booking.phone,
+        email: booking.email,
+        address: booking.address,
+        eventType: booking.eventType,
+        package: booking.package,
+        eventDate: booking.eventDate,
+        eventTime: booking.eventTime,
+        guests: guestsCount,
+        additional_guests: addGuests,
+        status: booking.status,
+        notes: booking.notes || '',
+        additional_request: booking.additional_request || '',
+        selected_menus: booking.selected_menus || null,
+        termsVersion: booking.termsVersion || TERMS_VERSION,
+        termsAcceptedAt: booking.termsAcceptedAt || null,
+        damage_conflict_notes: booking.damage_conflict_notes || ''
+      },
+      pricing: {
+        packageBasePrice: pkgPrice,
+        basePax,
+        adjustedPkgPrice: pricing.adjustedPkgPrice,
+        deductionAmount: pricing.deductionAmount || 0,
+        addGuestsCount: addGuests,
+        addGuestsCost: pricing.addGuestsCost || 0,
+        additionalCost: Math.max(0, Number(booking.additional_cost) || 0),
+        transportFee: Math.max(0, Number(booking.transport_fee) || 0),
+        distanceKm: Math.max(0, Number(booking.distance_km) || 0),
+        damageFeeAmount: Math.max(0, Number(booking.damage_fee_amount) || 0),
+        contractTotal: ledger.contractTotal,
+        totalPaid: ledger.totalPaid,
+        pendingPayments: ledger.pendingPayments,
+        remainingBalance: ledger.remainingBalance
+      },
+      payments: ledger.payments,
+      termsText
+    };
+
+    if (!isCustomer) {
+      let selectedNames = [];
+      if (booking.selected_menus) {
+        try {
+          const parsed = typeof booking.selected_menus === 'string' ? JSON.parse(booking.selected_menus) : booking.selected_menus;
+          if (parsed && typeof parsed === 'object') {
+            selectedNames = [...(Array.isArray(parsed.main) ? parsed.main : []), ...(Array.isArray(parsed.desserts) ? parsed.desserts : [])]
+              .map((s) => String(s || '').trim())
+              .filter(Boolean);
+          }
+        } catch (e) {}
+      }
+
+      let dishIngredientRows = [];
+      if (selectedNames.length) {
+        const uniqNames = [...new Set(selectedNames)];
+        try {
+          const [rowsByName] = await pool.query(
+            `SELECT d.id AS dish_id, d.name AS dish_name, d.category AS dish_category,
+                    di.inventory_id, di.qty_required, i.name AS ingredient_name, i.unit, i.quantity AS current_stock
+             FROM Dishes d
+             JOIN DishIngredients di ON di.dish_id = d.id
+             JOIN Inventory i ON i.id = di.inventory_id
+             WHERE d.name IN (${uniqNames.map(() => '?').join(',')}) AND COALESCE(d.is_archived, 0) = 0
+             ORDER BY d.name ASC, i.name ASC`,
+            uniqNames
+          );
+          dishIngredientRows = rowsByName || [];
+        } catch (e) {}
+      }
+      if (!dishIngredientRows.length && pkg && pkg.id) {
+        try {
+          const [rowsByPkg] = await pool.query(
+            `SELECT d.id AS dish_id, d.name AS dish_name, d.category AS dish_category,
+                    di.inventory_id, di.qty_required, i.name AS ingredient_name, i.unit, i.quantity AS current_stock
+             FROM PackageDishes pd
+             JOIN Dishes d ON d.id = pd.dish_id
+             JOIN DishIngredients di ON di.dish_id = d.id
+             JOIN Inventory i ON i.id = di.inventory_id
+             WHERE pd.package_id = ?
+             ORDER BY d.name ASC, i.name ASC`,
+            [pkg.id]
+          );
+          dishIngredientRows = rowsByPkg || [];
+        } catch (e) {}
+      }
+
+      const batchesMap = await batchesHelper().getBatchesMap(pool);
+      const aggMap = new Map();
+      const dishRecipes = [];
+      const dishGroup = new Map();
+      for (const r of dishIngredientRows) {
+        const baseQty = Math.max(0, Number(r.qty_required) || 0);
+        const scaledExact = Math.round(baseQty * paxScale * 1000) / 1000;
+        if (!dishGroup.has(r.dish_name)) {
+          const entry = { dishName: r.dish_name, category: r.dish_category || 'Main Course', ingredients: [] };
+          dishGroup.set(r.dish_name, entry);
+          dishRecipes.push(entry);
+        }
+        dishGroup.get(r.dish_name).ingredients.push({
+          inventoryId: Number(r.inventory_id),
+          name: r.ingredient_name,
+          unit: r.unit || 'pcs',
+          baseQty,
+          scaledQty: scaledExact
+        });
+
+        const iid = Number(r.inventory_id);
+        if (!aggMap.has(iid)) {
+          aggMap.set(iid, {
+            inventoryId: iid,
+            name: r.ingredient_name,
+            unit: r.unit || 'pcs',
+            baseQty: 0,
+            scaledQty: 0,
+            currentStock: Number(r.current_stock) || 0,
+            dishes: []
+          });
+        }
+        const agg = aggMap.get(iid);
+        agg.baseQty = Math.round((agg.baseQty + baseQty) * 1000) / 1000;
+        agg.scaledQty = Math.round((agg.scaledQty + scaledExact) * 1000) / 1000;
+        if (!agg.dishes.includes(r.dish_name)) agg.dishes.push(r.dish_name);
+      }
+
+      const aggregatedIngredients = Array.from(aggMap.values()).map((item) => {
+        const pullQty = item.scaledQty > 0 ? Math.max(1, Math.ceil(item.scaledQty)) : 0;
+        const lots = batchesMap.get(item.inventoryId) || [];
+        let left = pullQty;
+        const fefoLots = [];
+        for (const lot of lots) {
+          if (left <= 0) break;
+          const rem = Number(lot.qty_remaining) || 0;
+          if (rem <= 0) continue;
+          const take = Math.min(rem, left);
+          fefoLots.push({ batchCode: lot.batch_code, expiryDate: lot.expiry_date, qtyFromBatch: Math.round(take * 1000) / 1000 });
+          left = Math.round((left - take) * 1000) / 1000;
+        }
+        return {
+          ...item,
+          pullQty,
+          shortfall: Math.max(0, pullQty - item.currentStock),
+          fefoLots
+        };
+      });
+
+      let assets = [];
+      try {
+        const [depAssets] = await pool.query('SELECT asset_id, asset_name AS name, unit, qty_deployed AS qty_required, qty_returned, qty_damaged FROM booking_deployed_assets WHERE booking_id = ?', [booking.id]);
+        if (depAssets.length) assets = depAssets;
+      } catch (e) {}
+      if (!assets.length && pkg && pkg.id) {
+        try {
+          const [pkgAssets] = await pool.query(
+            'SELECT pa.asset_id, a.name, a.unit, pa.qty_required FROM PackageAssets pa JOIN CateringAssets a ON a.id = pa.asset_id WHERE pa.package_id = ?',
+            [pkg.id]
+          );
+          assets = pkgAssets || [];
+        } catch (e) {}
+      }
+      let crew = [];
+      try {
+        const [crewRows] = await pool.query(
+          `SELECT e.id, e.name, e.job_role, COALESCE(a.attendance_status, 'assigned') AS attendance_status
+           FROM booking_employee_assignments a
+           JOIN employees e ON e.id = a.employee_id
+           WHERE a.booking_id = ? ORDER BY e.name ASC`,
+          [booking.id]
+        );
+        crew = crewRows || [];
+      } catch (e) {}
+
+      docPayload.pullList = {
+        paxScale,
+        basePax,
+        guests: guestsCount,
+        dishRecipes,
+        aggregatedIngredients,
+        assets,
+        crew
+      };
+    }
+
+    res.json(docPayload);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

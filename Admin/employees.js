@@ -6,12 +6,79 @@
 
   window.loadEmployees = async function () {
     try {
-      const res = await fetch('/employees');
+      const [res, payRes] = await Promise.all([
+        fetch('/employees'),
+        fetch('/employees/payroll', { cache: 'no-store' }).catch(() => null)
+      ]);
       employees = await res.json();
       if (!res.ok) throw new Error(employees.error || 'Could not load employees.');
       render();
+      if (payRes && payRes.ok) {
+        const payData = await payRes.json().catch(() => null);
+        renderPayrollSection(payData);
+      }
     } catch (error) {
-      if ($('employees-tbody')) $('employees-tbody').innerHTML = `<tr><td colspan="6">${esc(error.message)}</td></tr>`;
+      if ($('employees-tbody')) $('employees-tbody').innerHTML = `<tr><td colspan="7">${esc(error.message)}</td></tr>`;
+    }
+  };
+
+  function renderPayrollSection(payData) {
+    const view = $('view-employees');
+    if (!view || !payData || !Array.isArray(payData.entries)) return;
+    let card = $('employees-payroll-card');
+    if (!card) {
+      card = document.createElement('div');
+      card.className = 'card';
+      card.id = 'employees-payroll-card';
+      card.style.marginTop = '16px';
+      view.appendChild(card);
+    }
+    let role = '';
+    try { role = String((JSON.parse(sessionStorage.getItem('nards_internal_user') || 'null') || {}).role || '').toLowerCase(); } catch (e) {}
+    const canManagePay = role === 'admin' || role === 'manager';
+    const sum = payData.summary || { totalAccrued: 0, totalPaid: 0, totalUnpaid: 0 };
+    const entries = payData.entries;
+    card.innerHTML = `<div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <span>Crew Attendance &amp; Event Payroll</span>
+        <span style="font-size:12px;font-weight:600;color:var(--text-muted)">Accrued: <strong>₱${Number(sum.totalAccrued || 0).toLocaleString('en-PH')}</strong> &middot; Paid: <strong style="color:#15803d">₱${Number(sum.totalPaid || 0).toLocaleString('en-PH')}</strong> &middot; Unpaid: <strong style="color:#b42318">₱${Number(sum.totalUnpaid || 0).toLocaleString('en-PH')}</strong></span>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Event Date</th><th>Booking</th><th>Employee</th><th>Role</th><th>Attendance</th><th>Payout</th><th>Actions</th></tr></thead>
+        <tbody>${entries.length ? entries.map((r) => `<tr>
+          <td>${esc(r.eventDate || '')}${r.eventTime ? ' <small>' + esc(String(r.eventTime).slice(0, 5)) + '</small>' : ''}</td>
+          <td>#${Number(r.booking_id)} &middot; ${esc(r.clientName || r.eventType || '')}</td>
+          <td><strong>${esc(r.employee_name)}</strong></td>
+          <td>${esc(r.job_role || 'Crew')}</td>
+          <td><span class="status-pill ${r.attendance_status === 'present' ? 'active' : r.attendance_status === 'absent' ? 'inactive' : ''}">${esc(String(r.attendance_status || 'assigned').toUpperCase())}</span></td>
+          <td><strong>₱${Number(r.payout_amount || 0).toLocaleString('en-PH')}</strong> <small style="color:${r.payout_status === 'paid' ? '#15803d' : '#b45309'}">${esc(String(r.payout_status || 'unpaid').toUpperCase())}</small></td>
+          <td>${canManagePay ? `<div class="role-actions">
+            <button class="icon-action success" onclick="updateCrewPayroll(${Number(r.booking_id)},${Number(r.employee_id)},{attendanceStatus:'present'})">Present</button>
+            <button class="icon-action danger" onclick="updateCrewPayroll(${Number(r.booking_id)},${Number(r.employee_id)},{attendanceStatus:'absent'})">Absent</button>
+            ${r.payout_status === 'paid'
+              ? `<button class="icon-action" onclick="updateCrewPayroll(${Number(r.booking_id)},${Number(r.employee_id)},{payoutStatus:'unpaid'})">Unmark Paid</button>`
+              : (r.attendance_status !== 'absent' && Number(r.payout_amount || 0) > 0
+                  ? `<button class="icon-action" onclick="updateCrewPayroll(${Number(r.booking_id)},${Number(r.employee_id)},{payoutStatus:'paid'})">Mark Paid</button>`
+                  : '')}
+          </div>` : '<small style="color:var(--text-muted)">View only</small>'}</td>
+        </tr>`).join('') : '<tr><td colspan="7">No crew event assignments recorded yet.</td></tr>'}</tbody>
+      </table></div>`;
+  }
+
+  window.updateCrewPayroll = async function (bookingId, employeeId, patch) {
+    try {
+      const res = await fetch(`/employees/booking/${encodeURIComponent(bookingId)}/team/${encodeURIComponent(employeeId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch || {})
+      });
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok) return notify(out.error || 'Could not update crew payroll.', '❌');
+      if (window.notify) notify(out.message || 'Crew attendance & payroll updated.', '✅');
+      if (typeof window.refreshSalesFinancialData === 'function') window.refreshSalesFinancialData(false);
+      loadEmployees();
+      return out;
+    } catch (e) {
+      if (window.notify) notify('Could not reach server.', '❌');
     }
   };
 
@@ -19,10 +86,10 @@
     const query = ($('employee-search')?.value || '').trim().toLowerCase();
     const rows = employees.filter((e) => !query || `${e.name} ${e.address}`.toLowerCase().includes(query));
     $('employees-tbody').innerHTML = rows.length ? rows.map((e) => `<tr>
-      <td><strong>${esc(e.name)}</strong></td><td>${e.age}</td><td>${esc(e.address)}</td><td>${esc(e.job_role)}</td>
+      <td><strong>${esc(e.name)}</strong></td><td>${e.age}</td><td>${esc(e.address)}</td><td>${esc(e.job_role)}</td><td>₱${Number(e.daily_rate || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
       <td><span class="status-pill ${Number(e.is_active) ? 'active' : 'inactive'}">${Number(e.is_active) ? 'Active' : 'Inactive'}</span></td>
       <td><div class="role-actions"><button class="icon-action" onclick="openEmployeeModal(${e.id})">Edit</button><button class="icon-action ${Number(e.is_active) ? 'danger' : 'success'}" onclick="toggleEmployee(${e.id},${Number(e.is_active) ? 0 : 1})">${Number(e.is_active) ? 'Deactivate' : 'Activate'}</button></div></td>
-    </tr>`).join('') : '<tr><td colspan="6">No employees found.</td></tr>';
+    </tr>`).join('') : '<tr><td colspan="7">No employees found.</td></tr>';
   }
 
   window.openEmployeeModal = function (id) {
@@ -31,6 +98,7 @@
     $('employee-modal-title').textContent = e ? 'Edit Staff Member' : 'Add Staff Member';
     $('employee-name').value = e?.name || ''; $('employee-age').value = e?.age || '';
     $('employee-address').value = e?.address || ''; $('employee-job-role').value = e?.job_role || '';
+    if ($('employee-daily-rate')) $('employee-daily-rate').value = e?.daily_rate != null ? Number(e.daily_rate) : '';
     openModal('employee-modal');
   };
   window.saveEmployee = async function () {
@@ -38,6 +106,8 @@
     const age = Number($('employee-age').value);
     const address = ($('employee-address').value || '').trim();
     const jobRole = ($('employee-job-role').value || '').trim();
+    const dailyRateRaw = $('employee-daily-rate') ? $('employee-daily-rate').value : 0;
+    const dailyRate = Math.max(0, Math.round((Number(dailyRateRaw) || 0) * 100) / 100);
     if (typeof window.isRealName === 'function' && !window.isRealName(name)) {
       return notify('Enter a real full name (first and last name). Random text is not allowed.', '⚠️');
     }
@@ -50,7 +120,7 @@
     if (jobRole.length < 2 || /\d/.test(jobRole) || /(.)\1{3,}/.test(jobRole)) {
       return notify('Enter a valid job role (letters only, e.g. Cook, Server, Driver).', '⚠️');
     }
-    const body = { name, age, address, jobRole };
+    const body = { name, age, address, jobRole, dailyRate };
     const res = await fetch(editingId ? `/employees/${editingId}` : '/employees', { method: editingId ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) return notify(out.error || 'Could not save employee.', '❌');

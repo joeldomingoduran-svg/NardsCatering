@@ -8,7 +8,7 @@ function clean(value, max) {
 exports.list = async (req, res) => {
   try {
     const [rows] = await pool.query(
-      'SELECT id, name, age, address, job_role, is_active, created_at FROM employees ORDER BY name ASC'
+      'SELECT id, name, age, address, job_role, COALESCE(daily_rate, 0) AS daily_rate, is_active, created_at FROM employees ORDER BY name ASC'
     );
     res.json(rows);
   } catch (error) {
@@ -22,6 +22,11 @@ exports.create = async (req, res) => {
     const age = Number(req.body.age);
     const address = clean(req.body.address, 255);
     const jobRole = clean(req.body.jobRole, 60);
+    const rawRate = req.body.dailyRate ?? req.body.daily_rate;
+    if (rawRate !== undefined && rawRate !== null && String(rawRate).trim() !== '' && (!Number.isFinite(Number(rawRate)) || Number(rawRate) < 0)) {
+      return res.status(400).json({ error: 'Daily rate must be a non-negative number.' });
+    }
+    const dailyRate = Math.max(0, Math.round((Number(rawRate) || 0) * 100) / 100);
     if (!isRealName(name)) {
       return res.status(400).json({ error: 'Enter the staff member\'s real full name (first and last name).' });
     }
@@ -35,8 +40,8 @@ exports.create = async (req, res) => {
       return res.status(400).json({ error: 'Enter a valid job role (letters only, e.g. Cook, Server, Driver).' });
     }
     const [result] = await pool.query(
-      'INSERT INTO employees (name, age, address, job_role, is_active) VALUES (?, ?, ?, ?, 1) RETURNING id',
-      [name, age, address, jobRole]
+      'INSERT INTO employees (name, age, address, job_role, daily_rate, is_active) VALUES (?, ?, ?, ?, ?, 1) RETURNING id',
+      [name, age, address, jobRole, dailyRate]
     );
     res.status(201).json({ message: 'Employee added.', id: result.insertId });
   } catch (error) {
@@ -50,6 +55,11 @@ exports.update = async (req, res) => {
     const age = Number(req.body.age);
     const address = clean(req.body.address, 255);
     const jobRole = clean(req.body.jobRole, 60);
+    const rawRate = req.body.dailyRate ?? req.body.daily_rate;
+    if (rawRate !== undefined && rawRate !== null && String(rawRate).trim() !== '' && (!Number.isFinite(Number(rawRate)) || Number(rawRate) < 0)) {
+      return res.status(400).json({ error: 'Daily rate must be a non-negative number.' });
+    }
+    const dailyRate = Math.max(0, Math.round((Number(rawRate) || 0) * 100) / 100);
     if (!isRealName(name)) {
       return res.status(400).json({ error: 'Enter the staff member\'s real full name (first and last name).' });
     }
@@ -63,8 +73,8 @@ exports.update = async (req, res) => {
       return res.status(400).json({ error: 'Enter a valid job role (letters only, e.g. Cook, Server, Driver).' });
     }
     const [result] = await pool.query(
-      'UPDATE employees SET name = ?, age = ?, address = ?, job_role = ?, updated_at = NOW() WHERE id = ?',
-      [name, age, address, jobRole, req.params.id]
+      'UPDATE employees SET name = ?, age = ?, address = ?, job_role = ?, daily_rate = ?, updated_at = NOW() WHERE id = ?',
+      [name, age, address, jobRole, dailyRate, req.params.id]
     );
     if (!result.affectedRows) return res.status(404).json({ error: 'Employee not found.' });
     res.json({ message: 'Employee updated.' });
@@ -155,7 +165,13 @@ exports.findEmployeeScheduleConflicts = findEmployeeScheduleConflicts;
 exports.getTeam = async (req, res) => {
   try {
     const [rows] = await pool.query(
-      `SELECT e.id, e.name, e.job_role FROM booking_employee_assignments a
+      `SELECT e.id, e.name, e.job_role,
+              COALESCE(e.daily_rate, 0) AS daily_rate,
+              COALESCE(a.attendance_status, 'assigned') AS attendance_status,
+              CASE WHEN COALESCE(a.payout_amount, 0) > 0 THEN a.payout_amount ELSE COALESCE(e.daily_rate, 0) END AS payout_amount,
+              COALESCE(a.payout_status, 'unpaid') AS payout_status,
+              a.paid_at
+       FROM booking_employee_assignments a
        JOIN employees e ON e.id = a.employee_id
        WHERE a.booking_id = ? AND e.is_active = 1 ORDER BY e.name`,
       [req.params.id]
@@ -200,14 +216,185 @@ exports.setTeam = async (req, res) => {
         conflicts
       });
     }
+    const prevMap = new Map();
+    try {
+      const [prevRows] = await pool.query(
+        'SELECT employee_id, attendance_status, payout_amount, payout_status, paid_at, expense_id FROM booking_employee_assignments WHERE booking_id = ?',
+        [req.params.id]
+      );
+      for (const p of prevRows || []) prevMap.set(Number(p.employee_id), p);
+    } catch (e) {}
+    const rateMap = new Map();
+    if (ids.length) {
+      try {
+        const [rateRows] = await pool.query(
+          `SELECT id, COALESCE(daily_rate, 0) AS daily_rate FROM employees WHERE id IN (${ids.map(() => '?').join(',')})`,
+          ids
+        );
+        for (const r of rateRows || []) rateMap.set(Number(r.id), Math.max(0, Number(r.daily_rate) || 0));
+      } catch (e) {}
+    }
     await pool.query('DELETE FROM booking_employee_assignments WHERE booking_id = ?', [req.params.id]);
     for (const employeeId of ids) {
-      await pool.query(
-        'INSERT INTO booking_employee_assignments (booking_id, employee_id) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING booking_id',
-        [req.params.id, employeeId]
-      );
+      const prev = prevMap.get(Number(employeeId));
+      const defaultPayout = rateMap.get(Number(employeeId)) || 0;
+      if (prev) {
+        await pool.query(
+          `INSERT INTO booking_employee_assignments (booking_id, employee_id, attendance_status, payout_amount, payout_status, paid_at, expense_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING booking_id`,
+          [
+            req.params.id,
+            employeeId,
+            prev.attendance_status || 'assigned',
+            Number(prev.payout_amount) > 0 ? Number(prev.payout_amount) : defaultPayout,
+            prev.payout_status || 'unpaid',
+            prev.paid_at || null,
+            prev.expense_id || null
+          ]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO booking_employee_assignments (booking_id, employee_id, attendance_status, payout_amount, payout_status)
+           VALUES (?, ?, 'assigned', ?, 'unpaid') ON CONFLICT DO NOTHING RETURNING booking_id`,
+          [req.params.id, employeeId, defaultPayout]
+        );
+      }
     }
     res.json({ message: 'Event team updated.' });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+exports.updateAssignmentPayroll = async (req, res) => {
+  try {
+    if (String(req.user?.role || '').toLowerCase() === 'staff') {
+      return res.status(403).json({ error: 'Staff accounts have view-only access to payroll.' });
+    }
+    const bookingId = Number(req.params.id);
+    const employeeId = Number(req.params.employeeId);
+    const [rows] = await pool.query(
+      `SELECT a.*, e.name AS employee_name, e.job_role, COALESCE(e.daily_rate, 0) AS daily_rate,
+              b.clientName, b.eventType, b.eventDate
+       FROM booking_employee_assignments a
+       JOIN employees e ON e.id = a.employee_id
+       JOIN Bookings b ON b.id = a.booking_id
+       WHERE a.booking_id = ? AND a.employee_id = ? LIMIT 1`,
+      [bookingId, employeeId]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Assigned crew member not found for this booking.' });
+    const row = rows[0];
+
+    const allowedAttendance = new Set(['assigned', 'present', 'absent', 'excused']);
+    const attendanceStatus = req.body?.attendanceStatus !== undefined
+      ? String(req.body.attendanceStatus).trim().toLowerCase()
+      : String(row.attendance_status || 'assigned').toLowerCase();
+    if (!allowedAttendance.has(attendanceStatus)) {
+      return res.status(400).json({ error: 'Invalid attendance status.' });
+    }
+
+    let payoutAmount = req.body?.payoutAmount !== undefined
+      ? Math.max(0, Math.round((Number(req.body.payoutAmount) || 0) * 100) / 100)
+      : (Number(row.payout_amount) > 0 ? Number(row.payout_amount) : Number(row.daily_rate) || 0);
+    if (attendanceStatus === 'absent' && req.body?.payoutAmount === undefined) {
+      payoutAmount = 0;
+    }
+
+    const allowedPayout = new Set(['unpaid', 'paid']);
+    const payoutStatus = req.body?.payoutStatus !== undefined
+      ? String(req.body.payoutStatus).trim().toLowerCase()
+      : String(row.payout_status || 'unpaid').toLowerCase();
+    if (!allowedPayout.has(payoutStatus)) {
+      return res.status(400).json({ error: 'Invalid payout status.' });
+    }
+    const finalPayoutStatus = payoutAmount <= 0 ? 'unpaid' : payoutStatus;
+    const paidAt = finalPayoutStatus === 'paid' ? (row.paid_at || new Date()) : null;
+
+    let expenseId = row.expense_id || null;
+    try {
+      const refKey = `crew_pay:${bookingId}:${employeeId}`;
+      const expDate = toIsoDateStr(row.eventDate) || new Date().toISOString().slice(0, 10);
+      const desc = `Crew Payroll: ${row.employee_name} (${row.job_role || 'Crew'}) · Booking #${bookingId} (${row.clientName || row.eventType})`;
+      if (finalPayoutStatus === 'paid' && payoutAmount > 0) {
+        const [exRows] = await pool.query('SELECT id FROM catering_expenses WHERE reference_key = ? LIMIT 1', [refKey]);
+        if (exRows.length) {
+          expenseId = exRows[0].id;
+          await pool.query(
+            "UPDATE catering_expenses SET amount = ?, description = ?, expense_date = ?, status = 'active' WHERE id = ?",
+            [payoutAmount, desc.slice(0, 300), expDate, expenseId]
+          );
+        } else {
+          const [insExp] = await pool.query(
+            `INSERT INTO catering_expenses (category, description, amount, expense_date, booking_id, source_type, source_id, reference_key, status, created_by)
+             VALUES ('Crew Payroll & Labor', ?, ?, ?, ?, 'crew_payroll', ?, ?, 'active', ?) RETURNING id`,
+            [desc.slice(0, 300), payoutAmount, expDate, bookingId, employeeId, refKey, req.user?.username || 'system']
+          );
+          expenseId = insExp.insertId || null;
+        }
+      } else if (expenseId || row.payout_status === 'paid') {
+        await pool.query("UPDATE catering_expenses SET status = 'cancelled' WHERE reference_key = ?", [refKey]);
+        expenseId = null;
+      }
+    } catch (expErr) {}
+
+    await pool.query(
+      `UPDATE booking_employee_assignments
+       SET attendance_status = ?, payout_amount = ?, payout_status = ?, paid_at = ?, expense_id = ?
+       WHERE booking_id = ? AND employee_id = ?`,
+      [attendanceStatus, payoutAmount, finalPayoutStatus, paidAt, expenseId, bookingId, employeeId]
+    );
+    res.json({
+      message: 'Crew attendance and payroll updated.',
+      bookingId,
+      employeeId,
+      attendance_status: attendanceStatus,
+      payout_amount: payoutAmount,
+      payout_status: finalPayoutStatus,
+      paid_at: paidAt,
+      expense_id: expenseId
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+exports.getPayrollSummary = async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT a.booking_id, a.employee_id, a.attendance_status,
+              CASE WHEN COALESCE(a.payout_amount, 0) > 0 THEN a.payout_amount ELSE COALESCE(e.daily_rate, 0) END AS payout_amount,
+              COALESCE(a.payout_status, 'unpaid') AS payout_status, a.paid_at,
+              e.name AS employee_name, e.job_role, COALESCE(e.daily_rate, 0) AS daily_rate,
+              b.clientName, b.eventType, b.eventDate, b.eventTime, b.status AS booking_status
+       FROM booking_employee_assignments a
+       JOIN employees e ON e.id = a.employee_id
+       JOIN Bookings b ON b.id = a.booking_id
+       WHERE COALESCE(b.is_archived, 0) = 0 AND LOWER(b.status) <> 'cancelled'
+       ORDER BY b.eventDate DESC, e.name ASC`
+    );
+    let totalAccrued = 0;
+    let totalPaid = 0;
+    let totalUnpaid = 0;
+    const entries = (rows || []).map((r) => {
+      const amt = r.attendance_status === 'absent' ? 0 : Math.max(0, Number(r.payout_amount) || 0);
+      totalAccrued += amt;
+      if (String(r.payout_status).toLowerCase() === 'paid') totalPaid += amt;
+      else totalUnpaid += amt;
+      return {
+        ...r,
+        eventDate: toIsoDateStr(r.eventDate),
+        payout_amount: amt,
+        daily_rate: Math.max(0, Number(r.daily_rate) || 0)
+      };
+    });
+    res.json({
+      entries,
+      summary: {
+        totalAccrued: Math.round(totalAccrued * 100) / 100,
+        totalPaid: Math.round(totalPaid * 100) / 100,
+        totalUnpaid: Math.round(totalUnpaid * 100) / 100
+      }
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

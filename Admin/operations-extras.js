@@ -1532,6 +1532,12 @@
             ? '<span class="badge ' + ex.cls + '">' + esc(ex.label) + '</span>'
             : '<span class="badge" style="' + (ex.style || '') + '">' + esc(ex.label) + '</span>';
           const expDateLine = i.isPerishable && i.expiryDate ? '<br><small style="color:var(--text-muted)">Exp: ' + esc(i.expiryDate) + '</small>' : '';
+          const lots = Array.isArray(i.batches) ? i.batches : [];
+          const lotsLine = (lots.length > 0 || (i.isPerishable && i.dbId))
+            ? '<br><button type="button" class="btn btn-outline btn-sm" style="margin-top:4px;padding:2px 8px;font-size:11px" onclick="window.openInventoryBatchesModal(' + realIdx + ')">'
+              + (lots.length > 1 ? 'FEFO Lots (' + lots.length + ')' : 'View Lots')
+              + '</button>'
+            : '';
           const metaLine = esc(i.category || 'Other') + (i.supplier ? ' &middot; ' + esc(i.supplier) : '') + (Number(i.costPerUnit) > 0 ? ' &middot; ' + money(i.costPerUnit) + '/' + esc(i.unit || 'pc') : '');
           const actionsHtml = arch
             ? '<button class="btn btn-success btn-sm" onclick="restoreIngredient(' + realIdx + ')">Restore</button>'
@@ -1546,7 +1552,7 @@
             '<td><strong>' + esc(i.name) + '</strong><br><small style="color:var(--text-muted)">' + metaLine + '</small></td>' +
             '<td><strong>' + esc(i.stock) + '</strong> ' + esc(i.unit || '') + '</td>' +
             '<td>' + esc(i.min) + ' / ' + esc(i.good) + '</td>' +
-            '<td>' + expPill + expDateLine + '</td>' +
+            '<td>' + expPill + expDateLine + lotsLine + '</td>' +
             '<td style="min-width:110px"><div style="font-size:12px;color:var(--text-muted)">' + Math.round(s.pct) + '%</div><div class="progress-bar"><div class="progress-fill ' + s.fillCls + '" style="width:' + s.pct + '%"></div></div></td>' +
             '<td>' + (arch ? '<span class="badge badge-warning">Archived</span>' : '<span class="badge ' + s.cls + '">' + esc(s.label) + '</span>') + '</td>' +
             '<td style="font-size:12px;color:var(--text-muted)">' + esc(arch ? (i.archivedAt || i.updated || '-') : (i.updated || '-')) + '</td>' +
@@ -1893,6 +1899,28 @@
           btnSheet.addEventListener('click', function () { window.printBookingEventSheet(booking); });
           actions.appendChild(btnSheet);
 
+          const oldContract = actions.querySelector('[data-op="contract-invoice"]');
+          if (oldContract) oldContract.remove();
+          if (String(booking.id || '').startsWith('DB-')) {
+            const btnContract = document.createElement('button');
+            btnContract.type = 'button';
+            btnContract.className = 'btn btn-outline';
+            btnContract.dataset.op = 'contract-invoice';
+            btnContract.textContent = 'Contract / Invoice';
+            btnContract.addEventListener('click', function () { window.printBookingContractInvoice(booking); });
+            actions.appendChild(btnContract);
+
+            const oldPull = actions.querySelector('[data-op="kitchen-pulllist"]');
+            if (oldPull) oldPull.remove();
+            const btnPull = document.createElement('button');
+            btnPull.type = 'button';
+            btnPull.className = 'btn btn-primary';
+            btnPull.dataset.op = 'kitchen-pulllist';
+            btnPull.textContent = 'Kitchen Pull-List';
+            btnPull.addEventListener('click', function () { window.printKitchenPullList(booking); });
+            actions.appendChild(btnPull);
+          }
+
           const oldPay = actions.querySelector('[data-op="record-payment"]');
           if (oldPay) oldPay.remove();
           const u = currentUser();
@@ -2101,6 +2129,149 @@
       if (window.notify) window.notify(out.message || 'Payment updated.', '✅');
     } catch (e) {
       if (window.notify) window.notify('Could not reach the server.', '❌');
+    }
+  };
+
+  window.openInventoryBatchesModal = async function (idx) {
+    const inv = window.data && Array.isArray(window.data.inventory) ? window.data.inventory : [];
+    const item = inv[idx];
+    if (!item || !item.dbId || !window.Swal) return;
+    try {
+      const res = await fetch(apiBase() + '/inventory/' + encodeURIComponent(item.dbId) + '/batches', { cache: 'no-store' });
+      const payload = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error(payload.error || 'Could not load batch lots.');
+      const batches = Array.isArray(payload.batches) ? payload.batches : [];
+      const rowsHtml = batches.length
+        ? batches.map(function (b) {
+            const rem = Number(b.qty_remaining) || 0;
+            const ini = Number(b.qty_initial) || 0;
+            const exp = b.expiry_date ? String(b.expiry_date).slice(0, 10) : 'No expiry';
+            const status = rem <= 0 ? 'Depleted' : (b.expiry_date && b.expiry_date < todayIso() ? 'Expired' : 'Active FEFO');
+            const color = rem <= 0 ? '#6b7280' : (status === 'Expired' ? '#b42318' : '#15803d');
+            return '<tr>'
+              + '<td><code>' + esc(b.batch_code || ('LOT-' + b.id)) + '</code></td>'
+              + '<td><strong>' + rem + '</strong> / ' + ini + ' ' + esc(item.unit || '') + '</td>'
+              + '<td>' + esc(exp) + '</td>'
+              + '<td>' + (Number(b.unit_cost) > 0 ? esc(money(b.unit_cost)) : '&mdash;') + '</td>'
+              + '<td>' + esc(b.supplier || '&mdash;') + '</td>'
+              + '<td style="color:' + color + ';font-weight:600">' + esc(status) + '</td>'
+              + '</tr>';
+          }).join('')
+        : '<tr><td colspan="6" style="text-align:center;color:#666">No batch lots recorded yet for this item.</td></tr>';
+      await window.Swal.fire({
+        title: 'FEFO Batch Lots &mdash; ' + esc(item.name),
+        width: 720,
+        html: '<p style="font-size:12px;color:#555;margin:0 0 10px;text-align:left">Ordered by <strong>First-Expired, First-Out (FEFO)</strong>. Earliest expiring lots are consumed first on event confirmation and disposal.</p>'
+          + '<div style="max-height:320px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px;text-align:left">'
+          + '<thead><tr style="background:#faf7f2"><th style="padding:6px;border:1px solid #ddd">Batch Code</th><th style="padding:6px;border:1px solid #ddd">Remaining</th><th style="padding:6px;border:1px solid #ddd">Expiry Date</th><th style="padding:6px;border:1px solid #ddd">Unit Cost</th><th style="padding:6px;border:1px solid #ddd">Supplier</th><th style="padding:6px;border:1px solid #ddd">Status</th></tr></thead>'
+          + '<tbody>' + rowsHtml + '</tbody></table></div>',
+        confirmButtonText: 'Close',
+        confirmButtonColor: '#8d6a36'
+      });
+    } catch (e) {
+      if (window.notify) window.notify(e.message || 'Could not load batch lots.', '❌');
+    }
+  };
+
+  window.printBookingContractInvoice = async function (booking) {
+    if (!booking || !String(booking.id || '').startsWith('DB-')) return;
+    const dbId = String(booking.id).replace(/^DB-/, '');
+    try {
+      const r = await fetch(apiBase() + '/bookings/' + encodeURIComponent(dbId) + '/print-docs', { cache: 'no-store' });
+      const doc = await r.json().catch(function () { return {}; });
+      if (!r.ok) {
+        if (window.notify) window.notify(doc.error || 'Could not load contract/invoice.', '❌');
+        return;
+      }
+      const b = doc.booking || {};
+      const p = doc.pricing || {};
+      const payRows = Array.isArray(doc.payments) ? doc.payments : [];
+      const win = window.open('', '_blank', 'width=880,height=780');
+      if (!win) {
+        if (window.notify) window.notify('Allow pop-ups to print Contract / Invoice.', '⚠️');
+        return;
+      }
+      const payHtml = payRows.length
+        ? payRows.map(function (it) {
+            return '<tr><td>' + esc(String(it.paid_at || '').slice(0, 10) || '-') + '</td><td>' + esc(String(it.payment_kind || 'payment').replace(/_/g, ' ').toUpperCase()) + '</td><td>' + esc(String(it.method || 'gcash').toUpperCase()) + '</td><td>' + esc(it.reference_no || '-') + '</td><td>' + esc(String(it.status || '').toUpperCase()) + '</td><td style="text-align:right">' + esc(money(it.amount)) + '</td></tr>';
+          }).join('')
+        : '<tr><td colspan="6" style="text-align:center;color:#666">No recorded payments yet.</td></tr>';
+      win.document.write(
+        '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Contract &amp; Invoice - ' + esc(doc.contractNumber) + '</title>' +
+        '<style>body{font-family:Segoe UI,Arial,sans-serif;color:#222;margin:28px;line-height:1.45}.hdr{display:flex;justify-content:space-between;border-bottom:2px solid #8d6a36;padding-bottom:10px;margin-bottom:16px}.brand{font-size:22px;font-weight:700;color:#6c4f24}.box{border:1px solid #ddd;border-radius:8px;padding:12px;margin-bottom:14px}.box h3{margin:0 0 8px;font-size:13px;color:#6c4f24;text-transform:uppercase}table{width:100%;border-collapse:collapse;font-size:13px}td,th{border:1px solid #ddd;padding:6px 8px}th{background:#faf7f2;text-align:left}.tot{font-weight:700;font-size:14.5px}.sigs{display:grid;grid-template-columns:1fr 1fr;gap:36px;margin-top:26px}.sig{border-top:1px solid #444;padding-top:6px;font-size:12px;text-align:center}@media print{button{display:none!important}}</style></head><body>' +
+        '<div class="hdr"><div><div class="brand">Nard\'s Catering &amp; Setup Services</div><div>Official Catering Service Contract &amp; Billing Invoice</div></div><div style="text-align:right;font-size:12px"><strong>' + esc(doc.contractNumber) + '</strong><br>Status: ' + esc(String(b.status || '').toUpperCase()) + '<br>Date: ' + esc(new Date().toLocaleDateString('en-PH')) + '</div></div>' +
+        '<div class="box"><h3>Client &amp; Event Information</h3><p style="margin:0;font-size:13px"><strong>Client:</strong> ' + esc(b.clientName) + ' &middot; ' + esc(b.phone || '') + (b.email ? ' &middot; ' + esc(b.email) : '') + '<br><strong>Event:</strong> ' + esc(b.eventType) + ' &mdash; ' + esc(b.package) + ' (' + esc(b.guests || 0) + ' pax)<br><strong>Schedule:</strong> ' + esc(String(b.eventDate || '').slice(0, 10)) + ' ' + esc(String(b.eventTime || '').slice(0, 5)) + '<br><strong>Venue:</strong> ' + esc(b.address) + '</p></div>' +
+        '<div class="box"><h3>Itemized Charges &amp; Balance Summary</h3><table><tbody>' +
+          '<tr><td>Package Contract (' + esc(b.package) + ' &middot; ' + esc(b.guests || 0) + ' pax)</td><td style="text-align:right">' + esc(money(p.adjustedPkgPrice)) + '</td></tr>' +
+          (Number(p.addGuestsCost) > 0 ? '<tr><td>Additional Guests (' + esc(p.addGuestsCount) + ' pax)</td><td style="text-align:right">' + esc(money(p.addGuestsCost)) + '</td></tr>' : '') +
+          (Number(p.additionalCost) > 0 ? '<tr><td>Extra Menu Selections / Special Requests</td><td style="text-align:right">' + esc(money(p.additionalCost)) + '</td></tr>' : '') +
+          '<tr><td>Delivery &amp; Transport Fee' + (Number(p.distanceKm) > 0 ? ' (' + esc(p.distanceKm) + ' km)' : '') + '</td><td style="text-align:right">' + esc(money(p.transportFee)) + '</td></tr>' +
+          (Number(p.damageFeeAmount) > 0 ? '<tr><td>Damage / Conflict Fee</td><td style="text-align:right">' + esc(money(p.damageFeeAmount)) + '</td></tr>' : '') +
+          '<tr class="tot"><td>Total Contract Value</td><td style="text-align:right">' + esc(money(p.contractTotal)) + '</td></tr>' +
+          '<tr><td style="color:#15803d;font-weight:600">Less: Verified Cash Collected</td><td style="text-align:right;color:#15803d;font-weight:600">-' + esc(money(p.totalPaid)) + '</td></tr>' +
+          '<tr class="tot"><td style="color:' + (Number(p.remainingBalance) > 0 ? '#b42318' : '#15803d') + '">Remaining Balance Due</td><td style="text-align:right;color:' + (Number(p.remainingBalance) > 0 ? '#b42318' : '#15803d') + '">' + esc(money(p.remainingBalance)) + '</td></tr>' +
+        '</tbody></table></div>' +
+        '<div class="box"><h3>Payment Ledger History</h3><table><thead><tr><th>Date</th><th>Kind</th><th>Method</th><th>Ref No.</th><th>Status</th><th style="text-align:right">Amount</th></tr></thead><tbody>' + payHtml + '</tbody></table></div>' +
+        '<div class="box"><h3>Terms &amp; Acceptance Snapshot</h3><p style="margin:0;font-size:12px;color:#555">Terms Version: <strong>' + esc(b.termsVersion || 'Current') + '</strong>' + (b.termsAcceptedAt ? ' &middot; Accepted: ' + esc(String(b.termsAcceptedAt).slice(0, 16).replace('T', ' ')) : '') + '<br>' + esc(doc.termsText || '20% reservation down payment is non-refundable within 3 days of event date. Client agrees to settle remaining balance on or before event completion and assumes responsibility for damaged/lost catering equipment.') + '</p></div>' +
+        '<div class="sigs"><div class="sig">' + esc(b.clientName) + '<br>Client Signature / Date</div><div class="sig">Nard\'s Catering &amp; Setup<br>Authorized Representative</div></div>' +
+        '<div style="text-align:right;margin-top:16px"><button onclick="window.print()" style="padding:8px 16px;background:#8d6a36;color:#fff;border:0;border-radius:6px;cursor:pointer">Print / Save as PDF</button></div>' +
+        '</body></html>'
+      );
+      win.document.close();
+    } catch (e) {
+      if (window.notify) window.notify('Could not generate Contract / Invoice.', '❌');
+    }
+  };
+
+  window.printKitchenPullList = async function (booking) {
+    if (!booking || !String(booking.id || '').startsWith('DB-')) return;
+    const dbId = String(booking.id).replace(/^DB-/, '');
+    try {
+      const r = await fetch(apiBase() + '/bookings/' + encodeURIComponent(dbId) + '/print-docs', { cache: 'no-store' });
+      const doc = await r.json().catch(function () { return {}; });
+      if (!r.ok || !doc.pullList) {
+        if (window.notify) window.notify(doc.error || 'Could not load Kitchen Pull-List.', '❌');
+        return;
+      }
+      const b = doc.booking || {};
+      const pl = doc.pullList;
+      const win = window.open('', '_blank', 'width=900,height=800');
+      if (!win) {
+        if (window.notify) window.notify('Allow pop-ups to print Kitchen Pull-List.', '⚠️');
+        return;
+      }
+      const ingHtml = (pl.aggregatedIngredients || []).length
+        ? pl.aggregatedIngredients.map(function (it) {
+            const lotsText = Array.isArray(it.fefoLots) && it.fefoLots.length
+              ? it.fefoLots.map(function (l) { return esc(l.batchCode || 'Lot') + (l.expiryDate ? ' (exp ' + esc(l.expiryDate) + ')' : '') + ': ' + l.qtyFromBatch; }).join('<br>')
+              : '<span style="color:#666">Standard stock</span>';
+            return '<tr>'
+              + '<td>&#9744; <strong>' + esc(it.name) + '</strong><br><small style="color:#666">Used in: ' + esc((it.dishes || []).join(', ')) + '</small></td>'
+              + '<td>' + it.baseQty + ' ' + esc(it.unit) + '</td>'
+              + '<td><strong>' + it.scaledQty + ' ' + esc(it.unit) + '</strong> (Pull ' + it.pullQty + ')</td>'
+              + '<td>' + it.currentStock + ' ' + esc(it.unit) + (it.shortfall > 0 ? '<br><strong style="color:#b42318">Short ' + it.shortfall + '</strong>' : '') + '</td>'
+              + '<td style="font-size:12px">' + lotsText + '</td>'
+              + '</tr>';
+          }).join('')
+        : '<tr><td colspan="5" style="text-align:center;color:#666">No dish ingredients configured for selected dishes.</td></tr>';
+      const assetHtml = (pl.assets || []).length
+        ? pl.assets.map(function (a) { return '<li>&#9744; ' + esc(a.name) + ' &times; ' + esc(a.qty_required || 0) + ' ' + esc(a.unit || 'pcs') + '</li>'; }).join('')
+        : '<li>None listed</li>';
+      const crewHtml = (pl.crew || []).length
+        ? pl.crew.map(function (c) { return '<li>' + esc(c.name) + ' &mdash; ' + esc(c.job_role || 'Crew') + ' (' + esc(String(c.attendance_status || 'assigned').toUpperCase()) + ')</li>'; }).join('')
+        : '<li>No crew assigned yet</li>';
+      win.document.write(
+        '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Kitchen Pull-List - ' + esc(doc.contractNumber) + '</title>' +
+        '<style>body{font-family:Segoe UI,Arial,sans-serif;color:#222;margin:28px;line-height:1.45}.hdr{display:flex;justify-content:space-between;border-bottom:2px solid #8d6a36;padding-bottom:10px;margin-bottom:16px}.brand{font-size:21px;font-weight:700;color:#6c4f24}.box{border:1px solid #ddd;border-radius:8px;padding:12px;margin-bottom:14px}.box h3{margin:0 0 8px;font-size:13px;color:#6c4f24;text-transform:uppercase}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}table{width:100%;border-collapse:collapse;font-size:12.5px}td,th{border:1px solid #ddd;padding:6px 8px;text-align:left}th{background:#faf7f2}ul{margin:0;padding-left:18px;font-size:13px}@media print{button{display:none!important}}</style></head><body>' +
+        '<div class="hdr"><div><div class="brand">Nard\'s Catering &mdash; Kitchen &amp; Logistics Pull-List</div><div>Booking #' + esc(b.id) + ' &middot; ' + esc(b.clientName) + ' (' + esc(b.eventType) + ')</div></div><div style="text-align:right;font-size:12px"><strong>Scale: ' + esc(pl.paxScale) + '&times;</strong> (' + esc(pl.guests || 0) + ' guests' + (pl.basePax ? ' / ' + esc(pl.basePax) + ' base' : '') + ')<br>Date: ' + esc(String(b.eventDate || '').slice(0, 10)) + ' ' + esc(String(b.eventTime || '').slice(0, 5)) + '</div></div>' +
+        '<div class="box"><h3>Scaled Ingredient Pull-List (FEFO Order)</h3><table><thead><tr><th>Ingredient &amp; Dishes</th><th>Base Recipe</th><th>Scaled Qty Needed</th><th>On Hand</th><th>FEFO Batch Pull Order</th></tr></thead><tbody>' + ingHtml + '</tbody></table></div>' +
+        '<div class="grid"><div class="box"><h3>Equipment &amp; Assets Pull-List</h3><ul>' + assetHtml + '</ul></div><div class="box"><h3>Dispatched Crew Roster</h3><ul>' + crewHtml + '</ul></div></div>' +
+        '<div style="text-align:right;margin-top:12px"><button onclick="window.print()" style="padding:8px 16px;background:#8d6a36;color:#fff;border:0;border-radius:6px;cursor:pointer">Print Kitchen Pull-List</button></div>' +
+        '</body></html>'
+      );
+      win.document.close();
+    } catch (e) {
+      if (window.notify) window.notify('Could not generate Kitchen Pull-List.', '❌');
     }
   };
 

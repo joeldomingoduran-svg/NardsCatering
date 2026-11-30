@@ -499,3 +499,203 @@ test('employee schedule conflict check blocks overlapping crew on same day while
   await empMod.exports.setTeam({ params: { id: 3 }, user: { role: 'manager' }, body: { employeeIds: [101] } }, resAfternoon);
   assert.equal(resAfternoon.statusCode, 200);
 });
+
+test('FEFO inventory batch tracking preserves earlier expiry dates and consumes oldest expiring lots first', async () => {
+  const batches = [
+    { id: 1, inventory_id: 10, batch_code: 'LOT-10-INIT', qty_initial: 5, qty_remaining: 5, unit_cost: 180, expiry_date: '2026-12-05', supplier: 'Market A', received_at: '2026-12-01' }
+  ];
+  const invRow = { id: 10, name: 'Chicken Breast', category: 'Meat', unit: 'kg', quantity: 5, threshold: 5, good_level: 20, is_perishable: 1, expiry_date: '2026-12-05', cost_per_unit: 180, supplier: 'Market A' };
+
+  const batchDb = {
+    async query(sql, params = []) {
+      if (/SELECT COUNT\(\*\) AS cnt FROM inventory_batches/i.test(sql)) {
+        const cnt = batches.filter((b) => b.inventory_id === Number(params[0]) && Number(b.qty_remaining) > 0).length;
+        return [[{ cnt }]];
+      }
+      if (/INSERT INTO inventory_batches/i.test(sql)) {
+        const nextId = batches.length + 1;
+        batches.push({
+          id: nextId,
+          inventory_id: Number(params[0]),
+          batch_code: params[1],
+          qty_initial: Number(params[2]),
+          qty_remaining: Number(params[3]),
+          unit_cost: Number(params[4]),
+          expiry_date: params[5],
+          supplier: params[6],
+          notes: params[7],
+          received_at: '2026-12-01'
+        });
+        return [{ insertId: nextId }];
+      }
+      if (/SELECT MIN\(expiry_date\) AS next_expiry[\s\S]*FROM inventory_batches/i.test(sql)) {
+        const active = batches.filter((b) => b.inventory_id === Number(params[0]) && Number(b.qty_remaining) > 0 && b.expiry_date).sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
+        return [[{ next_expiry: active.length ? active[0].expiry_date : null }]];
+      }
+      if (/UPDATE Inventory SET expiry_date = \? WHERE id = \?/i.test(sql)) {
+        invRow.expiry_date = params[0];
+        return [{ affectedRows: 1 }];
+      }
+      if (/SELECT id, batch_code, qty_remaining, expiry_date\s+FROM inventory_batches/i.test(sql)) {
+        const list = batches
+          .filter((b) => b.inventory_id === Number(params[0]) && Number(b.qty_remaining) > 0)
+          .sort((a, b) => (a.expiry_date || '9999-99-99').localeCompare(b.expiry_date || '9999-99-99') || a.id - b.id);
+        return [list];
+      }
+      if (/UPDATE inventory_batches SET qty_remaining = \? WHERE id = \?/i.test(sql)) {
+        const hit = batches.find((b) => b.id === Number(params[1]));
+        if (hit) hit.qty_remaining = Number(params[0]);
+        return [{ affectedRows: 1 }];
+      }
+      return [[]];
+    }
+  };
+
+  const batchMod = { exports: {} };
+  vm.runInNewContext(read('Backend/Model/inventoryBatches.js'), {
+    module: batchMod,
+    exports: batchMod.exports,
+    Date, Math, Number, String, Array, Object, Map,
+    require: () => { throw new Error('no deps expected'); }
+  });
+
+  // Add newer lot expiring Dec 15: Inventory.expiry_date MUST remain Dec 5!
+  await batchMod.exports.addBatchLot(batchDb, { inventoryId: 10, qty: 20, unitCost: 190, expiryDate: '2026-12-15', supplier: 'Supplier B' });
+  assert.equal(batches.length, 2);
+  assert.equal(invRow.expiry_date, '2026-12-05');
+
+  // Consume 8 kg FEFO -> takes all 5 kg from Dec 5 lot first, then 3 kg from Dec 15 lot, and advances Inventory.expiry_date to Dec 15!
+  const consumed = await batchMod.exports.consumeBatchesFEFO(batchDb, { inventoryId: 10, qty: 8 });
+  assert.equal(consumed.length, 2);
+  assert.equal(consumed[0].expiryDate, '2026-12-05');
+  assert.equal(consumed[0].qtyTaken, 5);
+  assert.equal(consumed[1].expiryDate, '2026-12-15');
+  assert.equal(consumed[1].qtyTaken, 3);
+  assert.equal(batches[0].qty_remaining, 0);
+  assert.equal(batches[1].qty_remaining, 17);
+  assert.equal(invRow.expiry_date, '2026-12-15');
+});
+
+test('crew daily_rate, attendance, and payroll payouts update assignments and Money Out idempotently', async () => {
+  const assignment = { booking_id: 12, employee_id: 5, attendance_status: 'assigned', payout_amount: 600, payout_status: 'unpaid', paid_at: null, expense_id: null, employee_name: 'Chef Juan', job_role: 'Head Chef', daily_rate: 600, clientName: 'Garcia Wedding', eventType: 'Wedding', eventDate: '2030-11-10' };
+  const expenses = [];
+  const empMod = { exports: {} };
+  vm.runInNewContext(read('Backend/Controller/employeesController.js'), {
+    module: empMod,
+    exports: empMod.exports,
+    Number, String, Array, Set, Map, Math, Date, Object,
+    require(name) {
+      if (name === '../Model/validators') return { isRealName: () => true, isValidHumanText: () => true };
+      if (name === '../Model/db') {
+        return {
+          async query(sql, params = []) {
+            if (/FROM booking_employee_assignments a[\s\S]*WHERE a\.booking_id = \? AND a\.employee_id = \?/i.test(sql)) {
+              return [[assignment]];
+            }
+            if (/SELECT id FROM catering_expenses WHERE reference_key = \?/i.test(sql)) {
+              const hit = expenses.find((e) => e.reference_key === params[0]);
+              return [hit ? [hit] : []];
+            }
+            if (/INSERT INTO catering_expenses/i.test(sql)) {
+              const id = expenses.length + 1;
+              expenses.push({ id, category: 'Crew Payroll & Labor', description: params[0], amount: params[1], expense_date: params[2], booking_id: params[3], source_id: params[4], reference_key: params[5], status: 'active' });
+              return [{ insertId: id }];
+            }
+            if (/UPDATE catering_expenses SET status = 'cancelled'/i.test(sql)) {
+              const hit = expenses.find((e) => e.reference_key === params[0]);
+              if (hit) hit.status = 'cancelled';
+              return [{ affectedRows: 1 }];
+            }
+            if (/UPDATE booking_employee_assignments/i.test(sql)) {
+              assignment.attendance_status = params[0];
+              assignment.payout_amount = params[1];
+              assignment.payout_status = params[2];
+              assignment.paid_at = params[3];
+              assignment.expense_id = params[4];
+              return [{ affectedRows: 1 }];
+            }
+            return [[]];
+          }
+        };
+      }
+      throw new Error(`Unexpected dep ${name}`);
+    }
+  });
+
+  // Mark Present + Paid -> creates Crew Payroll & Labor expense in Money Out
+  const rPaid = makeRes();
+  await empMod.exports.updateAssignmentPayroll({ params: { id: 12, employeeId: 5 }, user: { role: 'admin', username: 'Admin' }, body: { attendanceStatus: 'present', payoutStatus: 'paid' } }, rPaid);
+  assert.equal(rPaid.statusCode, 200);
+  assert.equal(rPaid.payload.payout_amount, 600);
+  assert.equal(rPaid.payload.payout_status, 'paid');
+  assert.equal(expenses.length, 1);
+  assert.equal(expenses[0].status, 'active');
+
+  // Mark Absent -> zeros payout, resets unpaid, and cancels the Money Out payroll expense
+  const rAbs = makeRes();
+  await empMod.exports.updateAssignmentPayroll({ params: { id: 12, employeeId: 5 }, user: { role: 'admin', username: 'Admin' }, body: { attendanceStatus: 'absent' } }, rAbs);
+  assert.equal(rAbs.statusCode, 200);
+  assert.equal(rAbs.payload.payout_amount, 0);
+  assert.equal(rAbs.payload.payout_status, 'unpaid');
+  assert.equal(expenses[0].status, 'cancelled');
+});
+
+test('getBookingPrintDocs returns itemized Contract/Invoice for customer and scaled Kitchen Pull-List with FEFO lots for staff', async () => {
+  const { ctrl } = loadBookingsController({
+    queryFn: async (sql, params = []) => {
+      if (/SELECT \* FROM Bookings WHERE id = \? LIMIT 1/i.test(sql)) {
+        return [[{
+          id: 55,
+          clientName: 'Carla Cruz',
+          email: 'carla@example.com',
+          phone: '09171234567',
+          address: 'Cainta, Rizal',
+          eventType: 'Wedding',
+          package: 'Gold 50',
+          eventDate: '2030-12-20',
+          eventTime: '11:00:00',
+          guests: 100,
+          additional_guests: 0,
+          additional_cost: 0,
+          transport_fee: 500,
+          distance_km: 10,
+          damage_fee_amount: 0,
+          paymentOption: 'down',
+          amountDue: 4100,
+          status: 'confirmed',
+          termsVersion: '2026-10-15'
+        }]];
+      }
+      if (/SELECT \* FROM Packages WHERE name = \?/i.test(sql)) {
+        return [[{ id: 3, name: 'Gold 50', price: 20000, max_guests: 50, min_guests: 30 }]];
+      }
+      if (/FROM booking_payments WHERE booking_id = \?/i.test(sql)) {
+        return [[{ id: 1, booking_id: 55, amount: 4100, method: 'gcash', payment_kind: 'down_payment', reference_no: 'GC12345678', status: 'verified' }]];
+      }
+      if (/FROM PackageDishes pd/i.test(sql)) {
+        return [[{ dish_id: 9, dish_name: 'Beef Caldereta', dish_category: 'Main Course', inventory_id: 21, qty_required: 2.5, ingredient_name: 'Beef Chuck', unit: 'kg', current_stock: 10 }]];
+      }
+      if (/FROM booking_employee_assignments a/i.test(sql)) {
+        return [[{ id: 1, name: 'Chef Juan', job_role: 'Head Chef', attendance_status: 'assigned' }]];
+      }
+      return [[]];
+    }
+  });
+
+  // Customer receives Contract/Invoice breakdown without internal pullList
+  const custRes = makeRes();
+  await ctrl.getBookingPrintDocs({ params: { id: 55 }, user: { role: 'customer', username: 'carla@example.com' } }, custRes);
+  assert.equal(custRes.statusCode, 200);
+  assert.equal(custRes.payload.contractNumber, 'NC-2030-0055');
+  assert.equal(custRes.payload.pricing.totalPaid, 4100);
+  assert.equal(custRes.payload.pullList, undefined);
+
+  // Manager receives scaled Kitchen Pull-List (2.5 kg * (100/50 = 2x) = 5 kg Beef Chuck)
+  const mgrRes = makeRes();
+  await ctrl.getBookingPrintDocs({ params: { id: 55 }, user: { role: 'manager', username: 'Manager' } }, mgrRes);
+  assert.equal(mgrRes.statusCode, 200);
+  assert.equal(mgrRes.payload.pullList.paxScale, 2);
+  assert.equal(mgrRes.payload.pullList.aggregatedIngredients[0].scaledQty, 5);
+  assert.equal(mgrRes.payload.pullList.aggregatedIngredients[0].pullQty, 5);
+  assert.equal(mgrRes.payload.pullList.crew[0].name, 'Chef Juan');
+});

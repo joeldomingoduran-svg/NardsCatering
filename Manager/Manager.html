@@ -285,7 +285,7 @@
       <div class="card">
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Name</th><th>Age</th><th>Address</th><th>Job role</th><th>Status</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Name</th><th>Age</th><th>Address</th><th>Job role</th><th>Rate/Event</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody id="employees-tbody"></tbody>
           </table>
         </div>
@@ -3085,6 +3085,7 @@ async function syncInventoryFromAPI() {
         min,
         good: parseInt(r.good_level, 10) || parseInt(matched.good, 10) || Math.max(min * 3, 1),
         isPerishable: Boolean(Number(r.is_perishable)),
+        batches: Array.isArray(r.batches) ? r.batches : [],
         expiryDate: r.expiry_date ? String(r.expiry_date).slice(0, 10) : '',
         costPerUnit: Number(r.cost_per_unit) || 0,
         supplier: r.supplier || '',
@@ -3887,7 +3888,7 @@ fetchPackages().then(() => syncInventoryFromAPI()).then(() => syncFromAPI()).the
 document.addEventListener('nards:permissions', () => renderBookings());
 </script>
 <script src="/Admin/password-toggle.js"></script>
-<div class="modal-overlay" id="employee-modal"><div class="modal role-modal-card"><div class="modal-title"><span id="employee-modal-title">Add employee</span><button class="modal-close" onclick="closeModal('employee-modal')">✕</button></div><div class="form-group"><label>Name *</label><input id="employee-name" maxlength="120"></div><div class="form-row"><div class="form-group"><label>Age *</label><input id="employee-age" type="number" min="15" max="100"></div><div class="form-group"><label>Job role *</label><input id="employee-job-role" maxlength="60" placeholder="Cook, Driver, Server"></div></div><div class="form-group"><label>Address *</label><textarea id="employee-address" maxlength="255"></textarea></div><div class="modal-actions"><button class="btn btn-outline" onclick="closeModal('employee-modal')">Cancel</button><button class="btn btn-primary" onclick="saveEmployee()">Save employee</button></div></div></div>
+<div class="modal-overlay" id="employee-modal"><div class="modal role-modal-card"><div class="modal-title"><span id="employee-modal-title">Add employee</span><button class="modal-close" onclick="closeModal('employee-modal')">✕</button></div><div class="form-group"><label>Name *</label><input id="employee-name" maxlength="120"></div><div class="form-row"><div class="form-group"><label>Age *</label><input id="employee-age" type="number" min="15" max="100"></div><div class="form-group"><label>Job role *</label><input id="employee-job-role" maxlength="60" placeholder="Cook, Driver, Server"></div></div><div class="form-group"><label>Event / Daily Rate (&#8369;)</label><input id="employee-daily-rate" type="number" min="0" step="50" placeholder="e.g. 600"></div><div class="form-group"><label>Address *</label><textarea id="employee-address" maxlength="255"></textarea></div><div class="modal-actions"><button class="btn btn-outline" onclick="closeModal('employee-modal')">Cancel</button><button class="btn btn-primary" onclick="saveEmployee()">Save employee</button></div></div></div>
 <script src="/Admin/booking-form.js"></script>
 <script src="/Admin/employees.js"></script>
 <script src="/Admin/portal-ui.js"></script>
