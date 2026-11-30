@@ -64,6 +64,13 @@
 
   function collectedAmount(b) {
     if (!b || b.status === 'Cancelled') return 0;
+    if (Array.isArray(b.payments) && b.payments.length > 0) {
+      return Math.round(
+        b.payments
+          .filter(function (p) { return ['verified', 'paid', 'succeeded'].includes(String(p.status || '').toLowerCase()); })
+          .reduce(function (s, p) { return s + (Number(p.amount) || 0); }, 0) * 100
+      ) / 100;
+    }
     const total = bookingTotalWithDamages(b);
     if (b.status === 'Completed') return total;
     if (b.paid) {
@@ -74,8 +81,13 @@
   }
 
   function balanceAmount(b) {
-    if (!b || b.status === 'Cancelled' || b.status === 'Completed') return 0;
-    if (b.status !== 'Confirmed') return 0;
+    if (!b || b.status === 'Cancelled') return 0;
+    if (Array.isArray(b.payments) && b.payments.length > 0) {
+      const dmg = Number(b.damageFee) > 0 ? Number(b.damageFee) : 0;
+      const totalContract = (Number(b.amount) || 0) + dmg;
+      return Math.max(0, Math.round((totalContract - collectedAmount(b)) * 100) / 100);
+    }
+    if (b.status === 'Completed' || b.status !== 'Confirmed') return 0;
     return Math.max(0, (Number(b.amount) || 0) - collectedAmount(b));
   }
 
@@ -846,6 +858,39 @@
     }
   };
 
+
+  window.reviewBookingPaymentEntry = async function (bookingId, paymentId, status) {
+    const bookings = window.data && Array.isArray(window.data.bookings) ? window.data.bookings : [];
+    const booking = bookings.find(function (b) { return b.id === bookingId; });
+    if (!booking || !String(booking.id).startsWith('DB-')) return;
+    const dbId = String(booking.id).replace(/^DB-/, '');
+    try {
+      const r = await fetch(apiBase() + '/bookings/' + encodeURIComponent(dbId) + '/payments/' + encodeURIComponent(paymentId), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: status })
+      });
+      const out = await r.json().catch(function () { return {}; });
+      if (!r.ok) {
+        if (window.notify) window.notify(out.error || 'Could not update payment status.', '❌');
+        return;
+      }
+      if (Array.isArray(out.payments)) booking.payments = out.payments;
+      if (out.totalPaid != null) booking.totalPaid = Number(out.totalPaid);
+      if (out.remainingBalance != null) booking.remainingBalance = Number(out.remainingBalance);
+      if (typeof window.saveData === 'function') window.saveData();
+      if (typeof window.renderBookings === 'function') window.renderBookings();
+      if (typeof window.renderSalesAnalytics === 'function') window.renderSalesAnalytics();
+      const modal = document.getElementById('confirm-modal');
+      if (modal && modal.classList.contains('open') && typeof window.showConfirmation === 'function') {
+        window.showConfirmation(booking);
+      }
+      if (window.notify) window.notify(out.message || 'Payment updated.', '✅');
+    } catch (e) {
+      if (window.notify) window.notify('Could not reach the server.', '❌');
+    }
+  };
+
   window.openDamageAssetModal = async function (assetId) {
     const assets = Array.isArray(window.assetsList) ? window.assetsList : [];
     const asset = assets.find(function (a) { return a.id === assetId; });
@@ -897,6 +942,39 @@
       }
       if (typeof window.renderAssets === 'function') await window.renderAssets();
       if (window.notify) window.notify(out.message || 'Damage recorded.', '✅');
+    } catch (e) {
+      if (window.notify) window.notify('Could not reach the server.', '❌');
+    }
+  };
+
+
+  window.reviewBookingPaymentEntry = async function (bookingId, paymentId, status) {
+    const bookings = window.data && Array.isArray(window.data.bookings) ? window.data.bookings : [];
+    const booking = bookings.find(function (b) { return b.id === bookingId; });
+    if (!booking || !String(booking.id).startsWith('DB-')) return;
+    const dbId = String(booking.id).replace(/^DB-/, '');
+    try {
+      const r = await fetch(apiBase() + '/bookings/' + encodeURIComponent(dbId) + '/payments/' + encodeURIComponent(paymentId), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: status })
+      });
+      const out = await r.json().catch(function () { return {}; });
+      if (!r.ok) {
+        if (window.notify) window.notify(out.error || 'Could not update payment status.', '❌');
+        return;
+      }
+      if (Array.isArray(out.payments)) booking.payments = out.payments;
+      if (out.totalPaid != null) booking.totalPaid = Number(out.totalPaid);
+      if (out.remainingBalance != null) booking.remainingBalance = Number(out.remainingBalance);
+      if (typeof window.saveData === 'function') window.saveData();
+      if (typeof window.renderBookings === 'function') window.renderBookings();
+      if (typeof window.renderSalesAnalytics === 'function') window.renderSalesAnalytics();
+      const modal = document.getElementById('confirm-modal');
+      if (modal && modal.classList.contains('open') && typeof window.showConfirmation === 'function') {
+        window.showConfirmation(booking);
+      }
+      if (window.notify) window.notify(out.message || 'Payment updated.', '✅');
     } catch (e) {
       if (window.notify) window.notify('Could not reach the server.', '❌');
     }
@@ -994,6 +1072,39 @@
     }
   };
 
+
+  window.reviewBookingPaymentEntry = async function (bookingId, paymentId, status) {
+    const bookings = window.data && Array.isArray(window.data.bookings) ? window.data.bookings : [];
+    const booking = bookings.find(function (b) { return b.id === bookingId; });
+    if (!booking || !String(booking.id).startsWith('DB-')) return;
+    const dbId = String(booking.id).replace(/^DB-/, '');
+    try {
+      const r = await fetch(apiBase() + '/bookings/' + encodeURIComponent(dbId) + '/payments/' + encodeURIComponent(paymentId), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: status })
+      });
+      const out = await r.json().catch(function () { return {}; });
+      if (!r.ok) {
+        if (window.notify) window.notify(out.error || 'Could not update payment status.', '❌');
+        return;
+      }
+      if (Array.isArray(out.payments)) booking.payments = out.payments;
+      if (out.totalPaid != null) booking.totalPaid = Number(out.totalPaid);
+      if (out.remainingBalance != null) booking.remainingBalance = Number(out.remainingBalance);
+      if (typeof window.saveData === 'function') window.saveData();
+      if (typeof window.renderBookings === 'function') window.renderBookings();
+      if (typeof window.renderSalesAnalytics === 'function') window.renderSalesAnalytics();
+      const modal = document.getElementById('confirm-modal');
+      if (modal && modal.classList.contains('open') && typeof window.showConfirmation === 'function') {
+        window.showConfirmation(booking);
+      }
+      if (window.notify) window.notify(out.message || 'Payment updated.', '✅');
+    } catch (e) {
+      if (window.notify) window.notify('Could not reach the server.', '❌');
+    }
+  };
+
   window.resolveAssetDamage = async function (assetId, action) {
     const assets = Array.isArray(window.assetsList) ? window.assetsList : [];
     const asset = assets.find(function (a) { return a.id === assetId; });
@@ -1034,6 +1145,39 @@
       }
       if (typeof window.renderAssets === 'function') await window.renderAssets();
       if (window.notify) window.notify(out.message || 'Updated.', '✅');
+    } catch (e) {
+      if (window.notify) window.notify('Could not reach the server.', '❌');
+    }
+  };
+
+
+  window.reviewBookingPaymentEntry = async function (bookingId, paymentId, status) {
+    const bookings = window.data && Array.isArray(window.data.bookings) ? window.data.bookings : [];
+    const booking = bookings.find(function (b) { return b.id === bookingId; });
+    if (!booking || !String(booking.id).startsWith('DB-')) return;
+    const dbId = String(booking.id).replace(/^DB-/, '');
+    try {
+      const r = await fetch(apiBase() + '/bookings/' + encodeURIComponent(dbId) + '/payments/' + encodeURIComponent(paymentId), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: status })
+      });
+      const out = await r.json().catch(function () { return {}; });
+      if (!r.ok) {
+        if (window.notify) window.notify(out.error || 'Could not update payment status.', '❌');
+        return;
+      }
+      if (Array.isArray(out.payments)) booking.payments = out.payments;
+      if (out.totalPaid != null) booking.totalPaid = Number(out.totalPaid);
+      if (out.remainingBalance != null) booking.remainingBalance = Number(out.remainingBalance);
+      if (typeof window.saveData === 'function') window.saveData();
+      if (typeof window.renderBookings === 'function') window.renderBookings();
+      if (typeof window.renderSalesAnalytics === 'function') window.renderSalesAnalytics();
+      const modal = document.getElementById('confirm-modal');
+      if (modal && modal.classList.contains('open') && typeof window.showConfirmation === 'function') {
+        window.showConfirmation(booking);
+      }
+      if (window.notify) window.notify(out.message || 'Payment updated.', '✅');
     } catch (e) {
       if (window.notify) window.notify('Could not reach the server.', '❌');
     }
@@ -1673,6 +1817,69 @@
             div.innerHTML = '<label>Cancellation Refund Receipt</label><p><button type="button" class="btn btn-success btn-sm" onclick="window.open(\'' + safeUrl + '\', \'_blank\', \'noopener\')">View Refund Receipt</button></p>';
             grid.appendChild(div);
           }
+
+          if (String(booking.id || '').startsWith('DB-')) {
+            const oldLedger = grid.querySelector('[data-op="payment-ledger-field"]');
+            if (oldLedger) oldLedger.remove();
+            const ledgerDiv = document.createElement('div');
+            ledgerDiv.className = 'confirm-field';
+            ledgerDiv.dataset.op = 'payment-ledger-field';
+            ledgerDiv.style.gridColumn = '1/-1';
+            const dbId = String(booking.id).replace(/^DB-/, '');
+            const u = currentUser();
+            const canVerifyPay = u.role === 'admin' || u.role === 'manager';
+            const renderLedgerPanel = function (ledgerRows) {
+              const rows = Array.isArray(ledgerRows) ? ledgerRows : [];
+              const collected = collectedAmount(Object.assign({}, booking, { payments: rows }));
+              const balance = balanceAmount(Object.assign({}, booking, { payments: rows }));
+              const itemsHtml = rows.length
+                ? rows.map(function (p) {
+                    const st = String(p.status || 'pending_review').toLowerCase();
+                    const badgeColor = st === 'verified' || st === 'paid' || st === 'succeeded' ? '#15803d' : st === 'rejected' ? '#b42318' : '#b45309';
+                    const verifyBtns = canVerifyPay && st === 'pending_review'
+                      ? ' <button type="button" class="btn btn-success btn-sm" data-verify-pay="' + Number(p.id) + '" style="padding:2px 7px;font-size:11px">Verify</button> <button type="button" class="btn btn-outline btn-sm" data-reject-pay="' + Number(p.id) + '" style="padding:2px 7px;font-size:11px;color:#b42318">Reject</button>'
+                      : '';
+                    return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #ece7df;font-size:12px">'
+                      + '<div><strong>' + esc(String(p.payment_kind || 'payment').replace(/_/g, ' ')) + '</strong> (' + esc(String(p.method || 'gcash').toUpperCase()) + ')'
+                      + (p.reference_no ? ' &middot; Ref: <code>' + esc(p.reference_no) + '</code>' : '')
+                      + (p.notes ? '<br><small style="color:var(--text-muted)">' + esc(p.notes) + '</small>' : '')
+                      + '</div>'
+                      + '<div style="text-align:right;white-space:nowrap"><strong>' + esc(money(p.amount)) + '</strong> <span style="color:' + badgeColor + ';font-weight:600;text-transform:uppercase;font-size:11px">' + esc(st.replace(/_/g, ' ')) + '</span>' + verifyBtns + '</div>'
+                      + '</div>';
+                  }).join('')
+                : '<div style="font-size:12px;color:var(--text-muted);padding:4px 0">No payment ledger entries recorded yet.</div>';
+              ledgerDiv.innerHTML = '<label>Payment Ledger &amp; Balance</label>'
+                + '<div style="background:#faf7f2;border:1px solid #e6dfd5;border-radius:8px;padding:10px 12px">'
+                + '<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid #e6dfd5">'
+                + '<span>Cash Collected: <strong style="color:#15803d">' + esc(money(collected)) + '</strong></span>'
+                + '<span>Balance Due: <strong style="color:' + (balance > 0 ? '#b42318' : '#15803d') + '">' + esc(money(balance)) + '</strong></span>'
+                + '</div>'
+                + itemsHtml
+                + '</div>';
+              ledgerDiv.querySelectorAll('[data-verify-pay]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                  window.reviewBookingPaymentEntry(booking.id, Number(btn.getAttribute('data-verify-pay')), 'verified');
+                });
+              });
+              ledgerDiv.querySelectorAll('[data-reject-pay]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                  window.reviewBookingPaymentEntry(booking.id, Number(btn.getAttribute('data-reject-pay')), 'rejected');
+                });
+              });
+            };
+            renderLedgerPanel(booking.payments || []);
+            grid.appendChild(ledgerDiv);
+            fetch(apiBase() + '/bookings/' + encodeURIComponent(dbId) + '/payments', { cache: 'no-store' })
+              .then(function (r) { return r.ok ? r.json() : null; })
+              .then(function (payload) {
+                if (payload && Array.isArray(payload.payments)) {
+                  booking.payments = payload.payments;
+                  booking.totalPaid = payload.totalPaid;
+                  booking.remainingBalance = payload.remainingBalance;
+                  renderLedgerPanel(payload.payments);
+                }
+              }).catch(function () {});
+          }
         }
         const actions = document.querySelector('#confirm-modal .modal-actions');
         if (actions && booking) {
@@ -1686,9 +1893,24 @@
           btnSheet.addEventListener('click', function () { window.printBookingEventSheet(booking); });
           actions.appendChild(btnSheet);
 
+          const oldPay = actions.querySelector('[data-op="record-payment"]');
+          if (oldPay) oldPay.remove();
+          const u = currentUser();
+          const canRecordPay = (u.role === 'admin' || u.role === 'manager')
+            && String(booking.id || '').startsWith('DB-')
+            && String(booking.status || '').toLowerCase() !== 'cancelled';
+          if (canRecordPay) {
+            const btnPay = document.createElement('button');
+            btnPay.type = 'button';
+            btnPay.className = 'btn btn-success';
+            btnPay.dataset.op = 'record-payment';
+            btnPay.textContent = '+ Record Payment';
+            btnPay.addEventListener('click', function () { window.openRecordPaymentModal(booking.id); });
+            actions.appendChild(btnPay);
+          }
+
           const oldRef = actions.querySelector('[data-op="refund-receipt"]');
           if (oldRef) oldRef.remove();
-          const u = currentUser();
           const canUploadRefund = (u.role === 'admin' || u.role === 'manager')
             && String(booking.id || '').startsWith('DB-')
             && String(booking.status || '').toLowerCase() === 'cancelled'
@@ -1758,6 +1980,125 @@
         window.showConfirmation(booking);
       }
       if (window.notify) window.notify(out.message || 'Refund receipt uploaded!', '✅');
+    } catch (e) {
+      if (window.notify) window.notify('Could not reach the server.', '❌');
+    }
+  };
+
+  window.openRecordPaymentModal = async function (bookingId) {
+    const bookings = window.data && Array.isArray(window.data.bookings) ? window.data.bookings : [];
+    const booking = bookings.find(function (b) { return b.id === bookingId; });
+    if (!booking || !String(booking.id).startsWith('DB-') || !window.Swal) return;
+    const dbId = String(booking.id).replace(/^DB-/, '');
+    const rem = balanceAmount(booking);
+    const defaultAmt = rem > 0 ? rem : (Number(booking.amountDue || booking.dp) || 0);
+    const res = await window.Swal.fire({
+      title: 'Record Booking Payment',
+      html:
+        '<div style="text-align:left;font-size:13px">' +
+          '<p style="margin:0 0 10px;color:#555"><strong>' + esc(booking.client) + '</strong> &mdash; Balance Due: <strong>' + esc(money(rem)) + '</strong></p>' +
+          '<label style="display:block;font-weight:600;margin-bottom:4px">Payment Kind</label>' +
+          '<select id="swal-pay-kind" style="width:100%;padding:8px;border:1px solid #d5cfc6;border-radius:8px;margin-bottom:10px">' +
+            '<option value="balance">Remaining Balance</option>' +
+            '<option value="down_payment">Down Payment</option>' +
+            '<option value="full">Full Payment</option>' +
+            '<option value="damage_fee">Damage / Conflict Fee</option>' +
+          '</select>' +
+          '<label style="display:block;font-weight:600;margin-bottom:4px">Method</label>' +
+          '<select id="swal-pay-method" style="width:100%;padding:8px;border:1px solid #d5cfc6;border-radius:8px;margin-bottom:10px">' +
+            '<option value="cash">Cash</option>' +
+            '<option value="gcash">GCash</option>' +
+            '<option value="bank_transfer">Bank Transfer</option>' +
+          '</select>' +
+          '<label style="display:block;font-weight:600;margin-bottom:4px">Amount (&#8369;)</label>' +
+          '<input id="swal-pay-amount" type="number" min="1" step="0.01" value="' + (defaultAmt > 0 ? defaultAmt : '') + '" style="width:100%;padding:8px;border:1px solid #d5cfc6;border-radius:8px;margin-bottom:10px;box-sizing:border-box">' +
+          '<label style="display:block;font-weight:600;margin-bottom:4px">Reference No. (required for GCash)</label>' +
+          '<input id="swal-pay-ref" type="text" maxlength="80" placeholder="Optional for Cash, e.g. 901234567890" style="width:100%;padding:8px;border:1px solid #d5cfc6;border-radius:8px;margin-bottom:10px;box-sizing:border-box">' +
+          '<label style="display:block;font-weight:600;margin-bottom:4px">Notes</label>' +
+          '<input id="swal-pay-notes" type="text" maxlength="250" placeholder="Optional remarks" style="width:100%;padding:8px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box">' +
+        '</div>',
+      showCancelButton: true,
+      confirmButtonText: 'Save Payment',
+      confirmButtonColor: '#2d7a3a',
+      preConfirm: function () {
+        const amt = Number(document.getElementById('swal-pay-amount').value);
+        const method = document.getElementById('swal-pay-method').value;
+        const ref = String(document.getElementById('swal-pay-ref').value || '').trim();
+        if (!Number.isFinite(amt) || amt <= 0) {
+          window.Swal.showValidationMessage('Enter a valid payment amount greater than 0.');
+          return false;
+        }
+        if (method === 'gcash' && !/^[A-Za-z0-9]{8,20}$/.test(ref)) {
+          window.Swal.showValidationMessage('Enter a valid 8-20 character GCash reference number.');
+          return false;
+        }
+        return {
+          paymentKind: document.getElementById('swal-pay-kind').value,
+          method: method,
+          amount: Math.round(amt * 100) / 100,
+          referenceNo: ref,
+          notes: String(document.getElementById('swal-pay-notes').value || '').trim()
+        };
+      }
+    });
+    if (!res.isConfirmed || !res.value) return;
+    try {
+      const r = await fetch(apiBase() + '/bookings/' + encodeURIComponent(dbId) + '/payments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(res.value)
+      });
+      const out = await r.json().catch(function () { return {}; });
+      if (!r.ok) {
+        if (window.notify) window.notify(out.error || 'Could not record payment.', '❌');
+        return;
+      }
+      booking.payments = Array.isArray(out.payments) ? out.payments : (booking.payments || []);
+      booking.totalPaid = out.totalPaid != null ? Number(out.totalPaid) : booking.totalPaid;
+      booking.remainingBalance = out.remainingBalance != null ? Number(out.remainingBalance) : booking.remainingBalance;
+      if (out.remainingBalance <= 0) booking.paid = true;
+      if (res.value.paymentKind === 'damage_fee') booking.damageFeePaid = true;
+      if (typeof window.saveData === 'function') window.saveData();
+      if (typeof window.renderBookings === 'function') window.renderBookings();
+      if (typeof window.renderSalesAnalytics === 'function') window.renderSalesAnalytics();
+      if (typeof window.renderReports === 'function') window.renderReports();
+      const modal = document.getElementById('confirm-modal');
+      if (modal && modal.classList.contains('open') && typeof window.showConfirmation === 'function') {
+        window.showConfirmation(booking);
+      }
+      if (window.notify) window.notify(out.message || 'Payment recorded!', '✅');
+    } catch (e) {
+      if (window.notify) window.notify('Could not reach the server.', '❌');
+    }
+  };
+
+  window.reviewBookingPaymentEntry = async function (bookingId, paymentId, status) {
+    const bookings = window.data && Array.isArray(window.data.bookings) ? window.data.bookings : [];
+    const booking = bookings.find(function (b) { return b.id === bookingId; });
+    if (!booking || !String(booking.id).startsWith('DB-')) return;
+    const dbId = String(booking.id).replace(/^DB-/, '');
+    try {
+      const r = await fetch(apiBase() + '/bookings/' + encodeURIComponent(dbId) + '/payments/' + encodeURIComponent(paymentId), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: status })
+      });
+      const out = await r.json().catch(function () { return {}; });
+      if (!r.ok) {
+        if (window.notify) window.notify(out.error || 'Could not update payment status.', '❌');
+        return;
+      }
+      if (Array.isArray(out.payments)) booking.payments = out.payments;
+      if (out.totalPaid != null) booking.totalPaid = Number(out.totalPaid);
+      if (out.remainingBalance != null) booking.remainingBalance = Number(out.remainingBalance);
+      if (typeof window.saveData === 'function') window.saveData();
+      if (typeof window.renderBookings === 'function') window.renderBookings();
+      if (typeof window.renderSalesAnalytics === 'function') window.renderSalesAnalytics();
+      const modal = document.getElementById('confirm-modal');
+      if (modal && modal.classList.contains('open') && typeof window.showConfirmation === 'function') {
+        window.showConfirmation(booking);
+      }
+      if (window.notify) window.notify(out.message || 'Payment updated.', '✅');
     } catch (e) {
       if (window.notify) window.notify('Could not reach the server.', '❌');
     }

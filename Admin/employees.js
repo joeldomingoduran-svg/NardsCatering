@@ -113,16 +113,22 @@
     openModal('booking-team-modal');
 
     let activeEmployees = [];
+    let busyEmployees = {};
     let assigned = Array.isArray(booking.assignedEmployees) ? booking.assignedEmployees.slice() : [];
     try {
-      const [teamRes, empRes] = await Promise.all([
+      const [teamRes, empRes, conflictRes] = await Promise.all([
         dbId ? fetch(`/employees/booking/${dbId}/team`, { cache: 'no-store' }) : Promise.resolve(null),
-        (mode === 'confirm' || canEdit) ? fetch('/employees', { cache: 'no-store' }) : Promise.resolve(null)
+        (mode === 'confirm' || canEdit) ? fetch('/employees', { cache: 'no-store' }) : Promise.resolve(null),
+        (dbId && (mode === 'confirm' || canEdit)) ? fetch(`/employees/booking/${dbId}/conflicts`, { cache: 'no-store' }) : Promise.resolve(null)
       ]);
       if (teamRes && teamRes.ok) assigned = await teamRes.json();
       if (empRes && empRes.ok) {
         const all = await empRes.json();
         activeEmployees = Array.isArray(all) ? all.filter((e) => Number(e.is_active)) : [];
+      }
+      if (conflictRes && conflictRes.ok) {
+        const conflictData = await conflictRes.json().catch(() => ({}));
+        if (conflictData && conflictData.busyEmployees) busyEmployees = conflictData.busyEmployees;
       }
     } catch (e) {}
 
@@ -132,10 +138,17 @@
       const q = (searchEl.value || '').trim().toLowerCase();
       const filtered = activeEmployees.filter((e) => !q || `${e.name} ${e.job_role}`.toLowerCase().includes(q));
       checklistEl.innerHTML = filtered.length
-        ? filtered.map((e) => `<div class="booking-team-item">
-            <label><input type="checkbox" value="${e.id}" ${selected.has(Number(e.id)) ? 'checked' : ''}><span>${esc(e.name)}</span></label>
-            <small>${esc(e.job_role || 'Crew')}</small>
-          </div>`).join('')
+        ? filtered.map((e) => {
+            const conflicts = busyEmployees[e.id] || [];
+            const isBusy = conflicts.length > 0 && !selected.has(Number(e.id));
+            const conflictNote = conflicts.length
+              ? ` · Conflict: Booking #${conflicts[0].conflictingBookingId}${conflicts[0].eventTime ? ' @ ' + conflicts[0].eventTime : ''}`
+              : '';
+            return `<div class="booking-team-item" style="${isBusy ? 'opacity:0.75;background:#fef2f2' : ''}">
+              <label><input type="checkbox" value="${e.id}" ${selected.has(Number(e.id)) ? 'checked' : ''} ${isBusy ? 'disabled' : ''}><span>${esc(e.name)}${conflictNote ? `<br><small style="color:#b42318">${esc(conflictNote.replace(/^ · /, ''))}</small>` : ''}</span></label>
+              <small>${esc(e.job_role || 'Crew')}</small>
+            </div>`;
+          }).join('')
         : '<div style="padding:14px;text-align:center;color:var(--text-muted);font-size:13px">No active employees found. Add crew in the Employees tab.</div>';
       checklistEl.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
         cb.addEventListener('change', () => {

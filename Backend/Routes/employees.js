@@ -7,6 +7,7 @@ const { requirePermission, requireAnyPermission } = require('../Model/permission
 router.use(requireInternalUser);
 router.get('/', requireAnyPermission('employees.manage', 'bookings.manage'), controller.list);
 router.post('/', requirePermission('employees.manage'), controller.create);
+router.get('/booking/:id/conflicts', requireAnyPermission('employees.manage', 'bookings.manage'), controller.getTeamConflicts);
 router.get('/booking/:id/team', requireAnyPermission('employees.manage', 'bookings.manage'), controller.getTeam);
 router.put('/booking/:id/team', requireAnyPermission('employees.manage', 'bookings.manage'), controller.setTeam);
 router.put('/:id', requirePermission('employees.manage'), controller.update);

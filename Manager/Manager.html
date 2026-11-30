@@ -1070,7 +1070,7 @@ async function syncFromAPI() {
         const freshNotes = row.notes || '';
         if (existing.notes !== freshNotes) { existing.notes = freshNotes; changed = true; }
         const pay = paymentFieldsFromRow(row);
-        if (Object.keys(pay).some(key => existing[key] !== pay[key])) {
+        if (Object.keys(pay).some(key => Array.isArray(pay[key]) ? JSON.stringify(existing[key] || []) !== JSON.stringify(pay[key]) : existing[key] !== pay[key])) {
           Object.assign(existing, pay); changed = true;
         }
         const basePax = pkgMatch ? (Number(pkgMatch.max_guests || pkgMatch.min_guests || 0) || 0) : 0;
@@ -1275,6 +1275,10 @@ function paymentFieldsFromRow(row) {
     damageFeePaid: Boolean(Number(row.damage_fee_paid)),
     damageConflictNotes: row.damage_conflict_notes || '',
     paid: String(row.paymentStatus || '').toLowerCase() === 'paid',
+    payments: Array.isArray(row.payments) ? row.payments : [],
+    totalPaid: row.totalPaid != null ? Number(row.totalPaid) : null,
+    pendingPayments: row.pendingPayments != null ? Number(row.pendingPayments) : 0,
+    remainingBalance: row.remainingBalance != null ? Number(row.remainingBalance) : null,
     requestType: row.requestType || '',
     requestReason: row.requestReason || '',
     requestNewDate: row.requestNewDate ? String(row.requestNewDate).slice(0, 10) : '',
@@ -2739,6 +2743,9 @@ async function applyBookingStatusChange(booking, nextStatus, cancellationReason,
         if (teamRes.ok) {
           const freshTeam = await fetch(`${API}/employees/booking/${dbId}/team`, { cache: 'no-store' });
           if (freshTeam.ok) booking.assignedEmployees = await freshTeam.json();
+        } else {
+          const teamErr = await teamRes.json().catch(() => ({}));
+          notify(teamErr.error || 'Selected employee has a schedule conflict on this event.', '⚠️');
         }
       }
     } catch (error) {
@@ -3472,7 +3479,8 @@ function dishIngredientRowHtml(inventoryId, qtyRequired) {
   const selected = Array.from(document.querySelectorAll('#dish-ing-container .dish-ing-select'))
     .filter(s => s.value)
     .map(s => Number(s.value));
-  const qtyDisplay = Math.max(1, Math.trunc(Number(qtyRequired) || 1));
+  const parsedQty = Number(qtyRequired);
+  const qtyDisplay = Number.isFinite(parsedQty) && parsedQty > 0 ? Math.round(parsedQty * 1000) / 1000 : 1;
   const options = inventoryApiList.map(i => {
     const isCurrent = Number(i.id) === Number(inventoryId);
     const disabled = !isCurrent && selected.includes(Number(i.id));
@@ -3484,7 +3492,7 @@ function dishIngredientRowHtml(inventoryId, qtyRequired) {
     <select class="dish-ing-select" onchange="refreshDishIngredientDropdowns()" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:#fff;color:var(--dark)">
       <option value="">Select ingredient...</option>${options}
     </select>
-    <input type="number" class="dish-ing-qty" min="1" step="1" value="${qtyDisplay}" oninput="this.value=Math.max(1,Math.trunc(Number(this.value)||1))" placeholder="Qty/pkg" style="width:95px;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:13px;text-align:center">
+    <input type="number" class="dish-ing-qty" min="0.01" step="0.01" value="${qtyDisplay}" placeholder="Qty/pkg" style="width:95px;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:13px;text-align:center">
     <button type="button" class="btn btn-danger btn-sm" onclick="removeDishIngredientRow(this)" style="flex-shrink:0;padding:8px 10px">✕</button>
   </div>`;
 }
@@ -3554,10 +3562,10 @@ async function saveDishIngredients() {
 
   for (const row of rows) {
     const inventoryId = Number(row.querySelector('.dish-ing-select').value);
-    const qtyRequired = Number(row.querySelector('.dish-ing-qty').value);
+    const qtyRequired = Math.round((Number(row.querySelector('.dish-ing-qty').value) || 0) * 1000) / 1000;
     if (!inventoryId) continue;
-    if (!Number.isInteger(qtyRequired) || qtyRequired <= 0) {
-      notify('Quantity per package must be a whole number greater than 0', '⚠️');
+    if (!Number.isFinite(qtyRequired) || qtyRequired <= 0) {
+      notify('Quantity per package must be greater than 0 (decimals allowed)', '⚠️');
       return;
     }
     ingredients.push({ inventory_id: inventoryId, qty_required: qtyRequired });

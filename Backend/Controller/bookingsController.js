@@ -135,6 +135,127 @@ async function sendBookingOtpFollowUp(email, details, bookingId, awaitingPayment
   }
 }
 
+const CASH_PAYMENT_STATUSES = new Set(['verified', 'paid', 'succeeded']);
+
+async function isDuplicateReferenceNo(db, ref, excludeBookingId = null) {
+  const cleanRef = String(ref || '').trim();
+  if (!cleanRef) return false;
+  try {
+    const [ledRows] = await db.query(
+      excludeBookingId
+        ? `SELECT booking_id FROM booking_payments
+           WHERE LOWER(TRIM(reference_no)) = LOWER(TRIM(?)) AND status <> 'rejected' AND booking_id <> ?
+           LIMIT 1`
+        : `SELECT booking_id FROM booking_payments
+           WHERE LOWER(TRIM(reference_no)) = LOWER(TRIM(?)) AND status <> 'rejected'
+           LIMIT 1`,
+      excludeBookingId ? [cleanRef, excludeBookingId] : [cleanRef]
+    );
+    if (ledRows.length) return true;
+  } catch (err) {}
+  try {
+    const [bRows] = await db.query(
+      excludeBookingId
+        ? `SELECT id FROM Bookings
+           WHERE LOWER(TRIM(gcashRef)) = LOWER(TRIM(?)) AND status <> 'cancelled' AND id <> ?
+           LIMIT 1`
+        : `SELECT id FROM Bookings
+           WHERE LOWER(TRIM(gcashRef)) = LOWER(TRIM(?)) AND status <> 'cancelled'
+           LIMIT 1`,
+      excludeBookingId ? [cleanRef, excludeBookingId] : [cleanRef]
+    );
+    if (bRows.length) return true;
+  } catch (err) {}
+  return false;
+}
+
+async function insertPaymentLedgerEntry(db, entry) {
+  try {
+    const amt = Math.round((Number(entry.amount) || 0) * 100) / 100;
+    if (!entry.bookingId || amt <= 0) return null;
+    const status = String(entry.status || 'pending_review').toLowerCase();
+    const [res] = await db.query(
+      `INSERT INTO booking_payments
+         (booking_id, amount, method, payment_kind, reference_no, receipt_url, status, notes, verified_by, verified_at, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        entry.bookingId,
+        amt,
+        String(entry.method || 'gcash').slice(0, 30),
+        String(entry.paymentKind || 'payment').slice(0, 30),
+        entry.referenceNo ? String(entry.referenceNo).trim().slice(0, 80) : null,
+        entry.receiptUrl || null,
+        status,
+        entry.notes ? String(entry.notes).trim().slice(0, 300) : null,
+        entry.verifiedBy || null,
+        status === 'verified' ? new Date() : null,
+        entry.createdBy || null
+      ]
+    );
+    return res.insertId || null;
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') throw err;
+    return null;
+  }
+}
+
+function computeBookingContractTotal(booking, pkg = null) {
+  if (!booking) return 0;
+  const basePax = pkg ? (Number(pkg.max_guests) || Number(pkg.min_guests) || 0) : 0;
+  const guestsCount = Number(booking.guests) || 0;
+  const addGuests = Math.max(0, Math.trunc(Number(booking.additional_guests) || 0));
+  const pkgPrice = pkg ? Number(pkg.price) || 0 : 0;
+  let pkgAmount = 0;
+  if (pkgPrice > 0) {
+    const customPax = (basePax > 0 && guestsCount > 0) ? guestsCount : null;
+    const pricing = computePackageGuestPricing(pkgPrice, basePax, customPax, addGuests);
+    pkgAmount = pricing.adjustedPkgPrice + pricing.addGuestsCost;
+  } else {
+    const due = Math.max(0, Number(booking.amountDue) || 0);
+    pkgAmount = (booking.paymentOption === 'down' && due > 0) ? Math.round((due / 0.2) * 100) / 100 : due;
+  }
+  const addCost = Math.max(0, Number(booking.additional_cost) || 0);
+  const transportFee = Math.max(0, Number(booking.transport_fee) || 0);
+  const damageFee = Math.max(0, Number(booking.damage_fee_amount) || 0);
+  return Math.round((pkgAmount + addCost + transportFee + damageFee) * 100) / 100;
+}
+
+function summarizeBookingLedger(booking, ledgerRows = [], pkg = null) {
+  const rows = Array.isArray(ledgerRows) ? ledgerRows : [];
+  const verifiedTotal = Math.round(
+    rows
+      .filter((p) => CASH_PAYMENT_STATUSES.has(String(p.status || '').toLowerCase()))
+      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0) * 100
+  ) / 100;
+  const pendingTotal = Math.round(
+    rows
+      .filter((p) => String(p.status || '').toLowerCase() === 'pending_review')
+      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0) * 100
+  ) / 100;
+  const contractTotal = computeBookingContractTotal(booking, pkg);
+  const statusLower = String(booking?.status || '').toLowerCase();
+  const amountDue = Math.max(0, Number(booking?.amountDue) || 0);
+  let totalPaid = verifiedTotal;
+  if (!rows.length) {
+    if (statusLower === 'completed') {
+      const damageFee = booking?.damage_fee_paid ? Math.max(0, Number(booking.damage_fee_amount) || 0) : 0;
+      totalPaid = Math.round((Math.max(0, contractTotal - Math.max(0, Number(booking?.damage_fee_amount) || 0)) + damageFee) * 100) / 100;
+    } else if (statusLower === 'confirmed' || String(booking?.paymentStatus || '').toLowerCase() === 'paid') {
+      totalPaid = Math.round(amountDue * 100) / 100;
+    }
+  }
+  const remainingBalance = statusLower === 'cancelled'
+    ? 0
+    : Math.max(0, Math.round((contractTotal - totalPaid) * 100) / 100);
+  return {
+    contractTotal,
+    payments: rows,
+    totalPaid,
+    pendingPayments: pendingTotal,
+    remainingBalance
+  };
+}
+
 // Rejects a guest count above the package limit (a limit of 0 means no limit).
 async function guestLimitError(packageName, guests) {
   const count = Number(guests);
@@ -207,6 +328,22 @@ exports.confirmPayment = async (req, res) => {
       "UPDATE Bookings SET paymentStatus = 'paid', stripePaymentIntentId = ? WHERE id = ?",
       [paymentIntentId, bookingId]
     );
+    const paidAmt = paymentIntent && Number(paymentIntent.amount) > 0
+      ? Math.round((Number(paymentIntent.amount) / 100) * 100) / 100
+      : 0;
+    if (paidAmt > 0 && !(await isDuplicateReferenceNo(pool, paymentIntentId))) {
+      await insertPaymentLedgerEntry(pool, {
+        bookingId: Number(bookingId),
+        amount: paidAmt,
+        method: 'stripe',
+        paymentKind: 'down_payment',
+        referenceNo: paymentIntentId,
+        status: 'verified',
+        notes: 'Stripe payment confirmed',
+        verifiedBy: req.user?.username || 'stripe',
+        createdBy: req.user?.username || 'customer'
+      });
+    }
 
     res.json({ message: 'Payment confirmed.', bookingId });
   } catch (err) {
@@ -321,7 +458,32 @@ exports.getAllBookings = async (req, res) => {
     } catch (depErr) {
       // Deployed assets table may be absent in stripped unit-test mocks.
     }
-    res.json(rows.map((r) => ({ ...r, assignedEmployees: teamByBooking.get(r.id) || [], deployedAssets: deployedByBooking.get(r.id) || [] })));
+    const paymentsByBooking = new Map();
+    try {
+      const [payRows] = await pool.query('SELECT * FROM booking_payments ORDER BY paid_at ASC, id ASC');
+      (payRows || []).forEach((p) => {
+        if (!paymentsByBooking.has(p.booking_id)) paymentsByBooking.set(p.booking_id, []);
+        paymentsByBooking.get(p.booking_id).push(p);
+      });
+    } catch (payErr) {}
+    const pkgByName = new Map();
+    try {
+      const [pkgRows] = await pool.query('SELECT name, price, max_guests, min_guests FROM Packages ORDER BY id DESC');
+      (pkgRows || []).forEach((p) => {
+        const key = String(p.name || '').trim().toLowerCase();
+        if (key && !pkgByName.has(key)) pkgByName.set(key, p);
+      });
+    } catch (pkgErr) {}
+    res.json(rows.map((r) => {
+      const pkg = pkgByName.get(String(r.package || '').trim().toLowerCase()) || null;
+      const ledger = summarizeBookingLedger(r, paymentsByBooking.get(r.id) || [], pkg);
+      return {
+        ...r,
+        ...ledger,
+        assignedEmployees: teamByBooking.get(r.id) || [],
+        deployedAssets: deployedByBooking.get(r.id) || []
+      };
+    }));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -421,6 +583,9 @@ exports.createBooking = async (req, res) => {
       if (hasRef && !/^[A-Za-z0-9]{8,20}$/.test(String(gcashRef).trim())) {
         return res.status(400).json({ error: 'Enter a valid GCash reference number.' });
       }
+      if (hasRef && await isDuplicateReferenceNo(pool, gcashRef)) {
+        return res.status(409).json({ error: 'This GCash reference number was already used on another booking or payment.' });
+      }
       const [pkgRows] = await pool.query("SELECT id, name, price, min_guests, max_guests, COALESCE(main_course_limit, 0) AS main_course_limit, COALESCE(dessert_limit, 0) AS dessert_limit FROM Packages WHERE name = ? LIMIT 1", [eventPackage]);
       if (!pkgRows.length) return res.status(400).json({ error: 'Selected package not found.' });
 
@@ -452,6 +617,10 @@ exports.createBooking = async (req, res) => {
       const dessertLimit = Math.max(0, Number(pkgRows[0].dessert_limit) || 0);
       const pkgPax = Number(pkgRows[0].max_guests) || Number(pkgRows[0].min_guests) || 50;
       const paxScale = pkgPax > 0 ? (pkgPax / 50) : 1;
+      const ingGuestPricing = computePackageGuestPricing(pkgRows[0].price, pkgPax, customPax, addGuestsCount);
+      const ingPaxScale = (pkgPax > 0 && ingGuestPricing.totalGuests > 0)
+        ? Math.round((ingGuestPricing.totalGuests / pkgPax) * 1000) / 1000
+        : 1;
       const parseMenuArr = (rawVal) => {
         if (typeof rawVal === 'string' && rawVal.trim()) {
           try { const arr = JSON.parse(rawVal); if (Array.isArray(arr)) return arr; } catch (e) {}
@@ -490,7 +659,9 @@ exports.createBooking = async (req, res) => {
           );
           for (const r of ingRows || []) {
             const avail = Number(r.available_qty) || 0;
-            const reqQty = Number(r.qty_required) || 0;
+            const rawReq = Number(r.qty_required) || 0;
+            const scaledReq = rawReq * ingPaxScale;
+            const reqQty = scaledReq > 0 ? Math.max(1, Math.ceil(Math.round(scaledReq * 1000) / 1000)) : 0;
             if (Number(r.is_archived) === 1 || avail <= 0 || avail < reqQty) {
               const did = Number(r.dish_id);
               if (!missingByDishId.has(did)) missingByDishId.set(did, []);
@@ -600,6 +771,20 @@ exports.createBooking = async (req, res) => {
     if (transportMeta) {
       try { await pool.query('UPDATE Bookings SET distance_km = ?, transport_fee = ? WHERE id = ?', [transportMeta.distanceKm, transportMeta.transportFee, result.insertId]); } catch (e) {}
     }
+    if (optionValue && amountDue > 0 && (proofPath || refValue)) {
+      await insertPaymentLedgerEntry(pool, {
+        bookingId: result.insertId,
+        amount: amountDue,
+        method: refValue || proofPath ? 'gcash' : 'cash',
+        paymentKind: optionValue === 'full' ? 'full' : 'down_payment',
+        referenceNo: refValue,
+        receiptUrl: proofPath,
+        status: req.internalBooking ? 'verified' : 'pending_review',
+        notes: `${optionValue === 'full' ? 'Full' : '20% Down'} payment submitted at booking`,
+        verifiedBy: req.internalBooking ? (req.user?.username || 'system') : null,
+        createdBy: email || req.user?.username || clientName
+      });
+    }
     if (optionValue) {
       await writeAudit({ username: email || clientName, role: 'customer' }, 'Submitted booking', 'bookings', result.insertId, `${eventType} on ${eventDate}, GCash ${optionValue} payment${awaitingPayment ? ' (awaiting payment, 24h)' : ''}`);
     }
@@ -639,9 +824,10 @@ exports.submitPaymentProof = async (req, res) => {
     await expireUnpaidBookings();
     const [rows] = await pool.query('SELECT * FROM Bookings WHERE id = ?', [req.params.id]);
     const booking = rows[0];
-    const email = String(req.body.email || '').trim().toLowerCase();
+    const tokenEmail = req.user?.role === 'customer' ? String(req.user.username || '').trim().toLowerCase() : '';
+    const email = tokenEmail || String(req.body.email || '').trim().toLowerCase();
     if (!booking || !email || String(booking.email || '').trim().toLowerCase() !== email) {
-      return res.status(404).json({ error: 'Booking not found.' });
+      return res.status(req.user ? 403 : 404).json({ error: req.user ? 'Access denied for this booking.' : 'Booking not found.' });
     }
     if (booking.status !== 'pending') {
       return res.status(400).json({ error: booking.status === 'cancelled' ? 'This booking was cancelled because payment was not received within 24 hours.' : 'This booking is not awaiting payment.' });
@@ -649,6 +835,9 @@ exports.submitPaymentProof = async (req, res) => {
     if (booking.paymentProof) return res.status(400).json({ error: 'Payment proof was already submitted and is under review.' });
     const ref = String(req.body.gcashRef || '').trim();
     if (ref && !/^[A-Za-z0-9]{8,20}$/.test(ref)) return res.status(400).json({ error: 'Enter a valid GCash reference number.' });
+    if (ref && await isDuplicateReferenceNo(pool, ref, booking.id)) {
+      return res.status(409).json({ error: 'This GCash reference number was already used on another booking or payment.' });
+    }
     if (!req.file) return res.status(400).json({ error: 'Please attach your payment receipt.' });
 
     let paymentOption = booking.paymentOption;
@@ -663,6 +852,17 @@ exports.submitPaymentProof = async (req, res) => {
     }
 
     await pool.query('UPDATE Bookings SET paymentOption = ?, amountDue = ?, gcashRef = ?, paymentProof = ?, paymentDeadline = NULL WHERE id = ?', [paymentOption, amountDue, ref || null, req.file.url, booking.id]);
+    await insertPaymentLedgerEntry(pool, {
+      bookingId: booking.id,
+      amount: amountDue,
+      method: 'gcash',
+      paymentKind: paymentOption === 'full' ? 'full' : 'down_payment',
+      referenceNo: ref || null,
+      receiptUrl: req.file.url,
+      status: 'pending_review',
+      notes: 'Customer submitted payment proof',
+      createdBy: booking.email || email
+    });
     await writeAudit({ username: booking.email, role: 'customer' }, 'Submitted payment receipt', 'bookings', booking.id, ref ? `GCash ref ${ref}` : 'Receipt attached');
     await notify('payment', 'Payment receipt submitted', `Booking #${booking.id} (${booking.clientName}) sent a payment receipt for review.`, ['admin', 'manager', 'staff'], 'bookings');
     res.json({ message: 'Payment proof submitted. Our staff will verify it shortly.' });
@@ -706,9 +906,10 @@ exports.requestChange = async (req, res) => {
   try {
     const [rows] = await pool.query('SELECT * FROM Bookings WHERE id = ?', [req.params.id]);
     const booking = rows[0];
-    const email = String(req.body.email || '').trim().toLowerCase();
+    const tokenEmail = req.user?.role === 'customer' ? String(req.user.username || '').trim().toLowerCase() : '';
+    const email = tokenEmail || String(req.body.email || '').trim().toLowerCase();
     if (!booking || !email || String(booking.email || '').trim().toLowerCase() !== email) {
-      return res.status(404).json({ error: 'Booking not found.' });
+      return res.status(req.user ? 403 : 404).json({ error: req.user ? 'Access denied for this booking.' : 'Booking not found.' });
     }
     if (!['pending', 'confirmed'].includes(booking.status)) {
       return res.status(400).json({ error: 'Only pending or confirmed bookings can be cancelled or rescheduled.' });
@@ -777,7 +978,7 @@ async function adjustPackageStocks(conn, packageName, direction, bookingId = nul
     const placeholders = uniqNames.map(() => '?').join(',');
     try {
       const [selInvRows] = await conn.query(
-        `SELECT di.inventory_id, i.name, i.quantity AS current_stock, CAST(SUM(di.qty_required) AS SIGNED) AS required_qty
+        `SELECT di.inventory_id, i.name, i.quantity AS current_stock, SUM(di.qty_required) AS required_qty
          FROM Dishes d
          JOIN DishIngredients di ON di.dish_id = d.id
          JOIN Inventory i ON i.id = di.inventory_id
@@ -797,10 +998,21 @@ async function adjustPackageStocks(conn, packageName, direction, bookingId = nul
   );
   if (!pkgRows.length && !invRows.length) return { ok: true, changed: false, shortages: [] };
   const pkgId = pkgRows.length ? pkgRows[0].id : null;
+  let basePax = Number(pkgRows[0]?.max_guests) || Number(pkgRows[0]?.min_guests) || 0;
+  if (!basePax && pkgId) {
+    try {
+      const [paxRows] = await conn.query('SELECT max_guests, min_guests FROM Packages WHERE id = ? LIMIT 1', [pkgId]);
+      if (paxRows.length) basePax = Number(paxRows[0].max_guests) || Number(paxRows[0].min_guests) || 0;
+    } catch (e) {}
+  }
+  const bookingGuests = Math.max(0, Number(options && options.guests) || 0);
+  const paxScale = (basePax > 0 && bookingGuests > 0)
+    ? Math.round((bookingGuests / basePax) * 1000) / 1000
+    : 1;
 
   if (!invRows.length && pkgId) {
     const [pkgInvRows] = await conn.query(
-      `SELECT di.inventory_id, i.name, i.quantity AS current_stock, CAST(SUM(di.qty_required) AS SIGNED) AS required_qty
+      `SELECT di.inventory_id, i.name, i.quantity AS current_stock, SUM(di.qty_required) AS required_qty
        FROM (SELECT DISTINCT dish_id FROM PackageDishes WHERE package_id = ?) pd
        JOIN DishIngredients di ON di.dish_id = pd.dish_id
        JOIN Inventory i ON i.id = di.inventory_id
@@ -823,10 +1035,15 @@ async function adjustPackageStocks(conn, packageName, direction, bookingId = nul
     assetRows = pkgAssetRows || [];
   }
 
+  const scaledInvQty = (rawVal) => {
+    const scaled = Math.max(0, Number(rawVal) || 0) * paxScale;
+    return scaled > 0 ? Math.max(1, Math.ceil(Math.round(scaled * 1000) / 1000)) : 0;
+  };
+
   const shortages = [];
   if (direction < 0) {
     for (const r of invRows) {
-      const reqQty = Math.trunc(Number(r.required_qty));
+      const reqQty = scaledInvQty(r.required_qty);
       const avail = Math.trunc(Number(r.current_stock));
       if (avail < reqQty) shortages.push({ itemType: 'ingredient', ingredient: r.name, required: reqQty, available: avail, deficit: reqQty - Math.max(0, avail) });
     }
@@ -838,7 +1055,7 @@ async function adjustPackageStocks(conn, packageName, direction, bookingId = nul
   }
 
   for (const r of invRows) {
-    const qty = Math.trunc(Number(r.required_qty));
+    const qty = scaledInvQty(r.required_qty);
     if (qty > 0) {
       const prev = Math.trunc(Number(r.current_stock) || 0);
       const deduct = direction < 0 ? Math.min(Math.max(0, prev), qty) : qty;
@@ -916,7 +1133,7 @@ exports.resolveRequest = async (req, res) => {
           const [dRows] = await conn.query('SELECT asset_id, asset_name, qty_deployed FROM booking_deployed_assets WHERE booking_id = ?', [booking.id]);
           if (Array.isArray(dRows)) depRows = dRows;
         } catch (e) {}
-        const restored = await adjustPackageStocks(conn, booking.package, +1, booking.id, req.user?.username || 'system', { skipAssets: depRows.length > 0, selectedMenus: booking.selected_menus });
+        const restored = await adjustPackageStocks(conn, booking.package, +1, booking.id, req.user?.username || 'system', { skipAssets: depRows.length > 0, selectedMenus: booking.selected_menus, guests: booking.guests });
         stockRestored = restored.changed || depRows.length > 0;
         for (const d of depRows) {
           const depQty = Math.max(0, Math.trunc(Number(d.qty_deployed) || 0));
@@ -939,6 +1156,12 @@ exports.resolveRequest = async (req, res) => {
           });
         }
       }
+      try {
+        await conn.query(
+          "UPDATE booking_payments SET status = 'rejected', verified_by = ?, verified_at = NOW() WHERE booking_id = ? AND status = 'pending_review'",
+          [req.user?.username || 'system', booking.id]
+        );
+      } catch (payErr) {}
       await conn.query("UPDATE Bookings SET status = 'cancelled', is_archived = 1, cancellationReason = COALESCE(NULLIF(cancellationReason, ''), ?) WHERE id = ?", [`Cancelled at customer request: ${booking.requestReason}`.slice(0, 500), booking.id]);
     }
     if (decision === 'approved' && booking.requestType === 'reschedule') {
@@ -982,7 +1205,19 @@ exports.getBookingById = async (req, res) => {
     if (req.user?.role === 'customer' && String(rows[0].email || '').trim().toLowerCase() !== String(req.user.username || '').trim().toLowerCase()) {
       return res.status(403).json({ error: 'Access denied.' });
     }
-    res.json(rows[0]);
+    const booking = rows[0];
+    let payRows = [];
+    try {
+      const [led] = await pool.query('SELECT * FROM booking_payments WHERE booking_id = ? ORDER BY paid_at ASC, id ASC', [booking.id]);
+      payRows = led || [];
+    } catch (e) {}
+    let pkg = null;
+    try {
+      const [pkgRows] = await pool.query('SELECT name, price, max_guests, min_guests FROM Packages WHERE name = ? ORDER BY id DESC LIMIT 1', [booking.package || '']);
+      if (pkgRows.length) pkg = pkgRows[0];
+    } catch (e) {}
+    const ledger = summarizeBookingLedger(booking, payRows, pkg);
+    res.json({ ...booking, ...ledger });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1145,7 +1380,7 @@ exports.updateBookingStatus = async (req, res) => {
     await conn.beginTransaction();
 
     const [bookingRows] = await conn.query(
-      "SELECT id, package, status, eventDate, eventTime, guests, paymentOption, paymentProof, selected_menus FROM Bookings WHERE id = ? FOR UPDATE",
+      "SELECT id, package, status, eventDate, eventTime, guests, paymentOption, paymentProof, selected_menus, amountDue, gcashRef FROM Bookings WHERE id = ? FOR UPDATE",
       [req.params.id]
     );
     if (!bookingRows.length) {
@@ -1204,7 +1439,7 @@ exports.updateBookingStatus = async (req, res) => {
       const deployedInput = Array.isArray(req.body.deployedAssets) ? req.body.deployedAssets : null;
       if (deployedInput && deployedInput.length) {
         // Deduct ingredients via selected/package recipes, then deploy chosen catering assets (without double-deducting PackageAssets).
-        const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system', { skipAssets: true, selectedMenus: booking.selected_menus });
+        const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system', { skipAssets: true, selectedMenus: booking.selected_menus, guests: booking.guests });
         stockShortages = check.shortages || [];
         try { await conn.query('DELETE FROM booking_deployed_assets WHERE booking_id = ?', [booking.id]); } catch (e) {}
         for (const item of deployedInput) {
@@ -1261,7 +1496,7 @@ exports.updateBookingStatus = async (req, res) => {
         } catch (e) {}
 
         // Only deduct PackageAssets when Manager has NOT pre-staged assets for this booking.
-        const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system', { skipAssets: stagedAssets.length > 0, selectedMenus: booking.selected_menus });
+        const check = await adjustPackageStocks(conn, booking.package, -1, booking.id, req.user?.username || 'system', { skipAssets: stagedAssets.length > 0, selectedMenus: booking.selected_menus, guests: booking.guests });
         stockShortages = check.shortages || [];
 
         for (const stAsset of stagedAssets) {
@@ -1306,7 +1541,7 @@ exports.updateBookingStatus = async (req, res) => {
         const [dRows] = await conn.query('SELECT asset_id, asset_name, qty_deployed FROM booking_deployed_assets WHERE booking_id = ?', [booking.id]);
         if (Array.isArray(dRows)) depRows = dRows;
       } catch (e) {}
-      await adjustPackageStocks(conn, booking.package, +1, booking.id, req.user?.username || 'system', { skipAssets: depRows.length > 0, selectedMenus: booking.selected_menus });
+      await adjustPackageStocks(conn, booking.package, +1, booking.id, req.user?.username || 'system', { skipAssets: depRows.length > 0, selectedMenus: booking.selected_menus, guests: booking.guests });
       for (const d of depRows) {
         const depQty = Math.max(0, Math.trunc(Number(d.qty_deployed) || 0));
         if (!depQty) continue;
@@ -1431,6 +1666,71 @@ exports.updateBookingStatus = async (req, res) => {
         [status, status === 'cancelled' ? cancellationReason : null, req.params.id]
       );
     }
+
+    try {
+      if (isTransitionToConfirmed) {
+        await conn.query(
+          "UPDATE booking_payments SET status = 'verified', verified_by = ?, verified_at = NOW() WHERE booking_id = ? AND status = 'pending_review'",
+          [req.user?.username || 'system', booking.id]
+        );
+        const [existingVerified] = await conn.query(
+          "SELECT id FROM booking_payments WHERE booking_id = ? AND status IN ('verified', 'paid', 'succeeded') LIMIT 1",
+          [booking.id]
+        );
+        if (!existingVerified.length && Number(booking.amountDue) > 0 && (booking.paymentOption || booking.paymentProof)) {
+          await insertPaymentLedgerEntry(conn, {
+            bookingId: booking.id,
+            amount: Number(booking.amountDue),
+            method: booking.gcashRef || booking.paymentProof ? 'gcash' : 'cash',
+            paymentKind: booking.paymentOption === 'full' ? 'full' : 'down_payment',
+            referenceNo: booking.gcashRef || null,
+            receiptUrl: booking.paymentProof || null,
+            status: 'verified',
+            notes: 'Initial booking payment verified on confirmation',
+            verifiedBy: req.user?.username || 'system',
+            createdBy: req.user?.username || 'system'
+          });
+        }
+      } else if (status === 'cancelled') {
+        await conn.query(
+          "UPDATE booking_payments SET status = 'rejected', verified_by = ?, verified_at = NOW() WHERE booking_id = ? AND status = 'pending_review'",
+          [req.user?.username || 'system', booking.id]
+        );
+      } else if (isTransitionToCompleted) {
+        const balancePaidAmt = Number(req.body.balancePaidAmount) || 0;
+        if (balancePaidAmt > 0) {
+          await insertPaymentLedgerEntry(conn, {
+            bookingId: booking.id,
+            amount: balancePaidAmt,
+            method: String(req.body.balancePaymentMethod || 'cash'),
+            paymentKind: 'balance',
+            referenceNo: req.body.balanceReferenceNo || null,
+            status: 'verified',
+            notes: 'Balance collected on event completion',
+            verifiedBy: req.user?.username || 'system',
+            createdBy: req.user?.username || 'system'
+          });
+        }
+        if (damageFeePaid && damageFeeAmount > 0) {
+          const [dmgExisting] = await conn.query(
+            "SELECT id FROM booking_payments WHERE booking_id = ? AND payment_kind = 'damage_fee' AND status IN ('verified', 'paid', 'succeeded') LIMIT 1",
+            [booking.id]
+          );
+          if (!dmgExisting.length) {
+            await insertPaymentLedgerEntry(conn, {
+              bookingId: booking.id,
+              amount: damageFeeAmount,
+              method: 'cash',
+              paymentKind: 'damage_fee',
+              status: 'verified',
+              notes: 'Damage / conflict fee paid on completion',
+              verifiedBy: req.user?.username || 'system',
+              createdBy: req.user?.username || 'system'
+            });
+          }
+        }
+      }
+    } catch (paySyncErr) {}
 
     await conn.commit();
     await notify('status', 'Booking status updated', `Booking #${req.params.id} is now ${status} (by ${req.user?.username || 'system'}).`, ['admin', 'manager', 'staff'], 'bookings');
@@ -1610,6 +1910,138 @@ exports.getStatusSummary = async (req, res) => {
       "SELECT status, COUNT(*) AS count FROM Bookings GROUP BY status"
     );
     res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+exports.listBookingPayments = async (req, res) => {
+  try {
+    const [bRows] = await pool.query('SELECT * FROM Bookings WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!bRows.length) return res.status(404).json({ error: 'Booking not found.' });
+    const booking = bRows[0];
+    if (req.user?.role === 'customer' && String(booking.email || '').trim().toLowerCase() !== String(req.user.username || '').trim().toLowerCase()) {
+      return res.status(403).json({ error: 'Access denied.' });
+    }
+    const [payRows] = await pool.query(
+      'SELECT * FROM booking_payments WHERE booking_id = ? ORDER BY paid_at ASC, id ASC',
+      [booking.id]
+    );
+    let pkg = null;
+    try {
+      const [pkgRows] = await pool.query('SELECT name, price, max_guests, min_guests FROM Packages WHERE name = ? ORDER BY id DESC LIMIT 1', [booking.package || '']);
+      if (pkgRows.length) pkg = pkgRows[0];
+    } catch (e) {}
+    const ledger = summarizeBookingLedger(booking, payRows || [], pkg);
+    res.json({ bookingId: booking.id, status: booking.status, ...ledger });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+exports.addBookingPayment = async (req, res) => {
+  try {
+    const [bRows] = await pool.query('SELECT * FROM Bookings WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!bRows.length) return res.status(404).json({ error: 'Booking not found.' });
+    const booking = bRows[0];
+    if (String(booking.status || '').toLowerCase() === 'cancelled') {
+      return res.status(400).json({ error: 'Cannot record payment for a cancelled booking.' });
+    }
+    const amount = Math.round((Number(req.body?.amount) || 0) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: 'Payment amount must be greater than 0.' });
+    }
+    const allowedMethods = new Set(['cash', 'gcash', 'bank_transfer', 'stripe', 'other']);
+    const method = String(req.body?.method || 'cash').trim().toLowerCase();
+    if (!allowedMethods.has(method)) {
+      return res.status(400).json({ error: 'Invalid payment method.' });
+    }
+    const allowedKinds = new Set(['down_payment', 'balance', 'full', 'damage_fee', 'payment']);
+    const paymentKind = String(req.body?.paymentKind || 'balance').trim().toLowerCase();
+    if (!allowedKinds.has(paymentKind)) {
+      return res.status(400).json({ error: 'Invalid payment kind.' });
+    }
+    const referenceNo = String(req.body?.referenceNo || req.body?.gcashRef || '').trim();
+    if (method === 'gcash' && referenceNo && !/^[A-Za-z0-9]{8,20}$/.test(referenceNo)) {
+      return res.status(400).json({ error: 'Enter a valid GCash reference number.' });
+    }
+    if (referenceNo && await isDuplicateReferenceNo(pool, referenceNo)) {
+      return res.status(409).json({ error: 'This payment reference number was already used on another booking or payment.' });
+    }
+    const receiptUrl = req.file ? req.file.url : null;
+    const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 300) : '';
+    const status = String(req.body?.status || 'verified').toLowerCase() === 'pending_review' ? 'pending_review' : 'verified';
+
+    const paymentId = await insertPaymentLedgerEntry(pool, {
+      bookingId: booking.id,
+      amount,
+      method,
+      paymentKind,
+      referenceNo: referenceNo || null,
+      receiptUrl,
+      status,
+      notes: notes || `${paymentKind.replace(/_/g, ' ')} recorded (${method})`,
+      verifiedBy: status === 'verified' ? (req.user?.username || 'system') : null,
+      createdBy: req.user?.username || 'system'
+    });
+
+    if (paymentKind === 'damage_fee' && status === 'verified') {
+      await pool.query('UPDATE Bookings SET damage_fee_paid = 1 WHERE id = ?', [booking.id]);
+    }
+    const [payRows] = await pool.query('SELECT * FROM booking_payments WHERE booking_id = ? ORDER BY paid_at ASC, id ASC', [booking.id]);
+    let pkg = null;
+    try {
+      const [pkgRows] = await pool.query('SELECT name, price, max_guests, min_guests FROM Packages WHERE name = ? ORDER BY id DESC LIMIT 1', [booking.package || '']);
+      if (pkgRows.length) pkg = pkgRows[0];
+    } catch (e) {}
+    const ledger = summarizeBookingLedger(booking, payRows || [], pkg);
+    if (status === 'verified' && ledger.remainingBalance <= 0) {
+      try { await pool.query("UPDATE Bookings SET paymentStatus = 'paid' WHERE id = ?", [booking.id]); } catch (e) {}
+    }
+    await writeAudit(req.user, 'Recorded booking payment', 'bookings', booking.id, `${paymentKind} ${method} ₱${amount.toLocaleString('en-PH')}${referenceNo ? ' ref ' + referenceNo : ''}`);
+    res.status(201).json({
+      message: 'Payment recorded.',
+      paymentId,
+      ...ledger
+    });
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'This payment reference number was already used on another booking or payment.' });
+    }
+    res.status(500).json({ error: err.message });
+  }
+};
+
+exports.verifyBookingPayment = async (req, res) => {
+  try {
+    const decision = String(req.body?.status || '').trim().toLowerCase();
+    if (!['verified', 'rejected'].includes(decision)) {
+      return res.status(400).json({ error: 'Status must be verified or rejected.' });
+    }
+    const [rows] = await pool.query('SELECT * FROM booking_payments WHERE id = ? AND booking_id = ? LIMIT 1', [req.params.paymentId, req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Payment record not found.' });
+
+    await pool.query(
+      'UPDATE booking_payments SET status = ?, verified_by = ?, verified_at = NOW() WHERE id = ?',
+      [decision, req.user?.username || 'system', req.params.paymentId]
+    );
+    const [bRows] = await pool.query('SELECT * FROM Bookings WHERE id = ? LIMIT 1', [req.params.id]);
+    const booking = bRows[0] || { id: Number(req.params.id) };
+    if (decision === 'verified' && String(rows[0].payment_kind || '').toLowerCase() === 'damage_fee') {
+      try { await pool.query('UPDATE Bookings SET damage_fee_paid = 1 WHERE id = ?', [booking.id]); } catch (e) {}
+    }
+    const [payRows] = await pool.query('SELECT * FROM booking_payments WHERE booking_id = ? ORDER BY paid_at ASC, id ASC', [booking.id]);
+    let pkg = null;
+    try {
+      const [pkgRows] = await pool.query('SELECT name, price, max_guests, min_guests FROM Packages WHERE name = ? ORDER BY id DESC LIMIT 1', [booking.package || '']);
+      if (pkgRows.length) pkg = pkgRows[0];
+    } catch (e) {}
+    const ledger = summarizeBookingLedger(booking, payRows || [], pkg);
+    if (decision === 'verified' && ledger.remainingBalance <= 0) {
+      try { await pool.query("UPDATE Bookings SET paymentStatus = 'paid' WHERE id = ?", [booking.id]); } catch (e) {}
+    }
+    await writeAudit(req.user, `Payment ${decision}`, 'bookings', booking.id, `Payment #${req.params.paymentId} marked ${decision}`);
+    res.json({ message: `Payment marked ${decision}.`, ...ledger });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

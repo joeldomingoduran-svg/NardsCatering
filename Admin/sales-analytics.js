@@ -119,6 +119,40 @@ function bookingMoneyInBreakdown(b) {
   };
 }
 
+function bookingCashCollected(b) {
+  if (!b || b.status === 'Cancelled') return 0;
+  if (Array.isArray(b.payments) && b.payments.length > 0) {
+    return Math.round(
+      b.payments
+        .filter(p => ['verified', 'paid', 'succeeded'].includes(String(p.status || '').toLowerCase()))
+        .reduce((s, p) => s + (Number(p.amount) || 0), 0) * 100
+    ) / 100;
+  }
+  if (typeof window !== 'undefined' && typeof window.bookingCollectedAmount === 'function') {
+    return window.bookingCollectedAmount(b);
+  }
+  if (b.status === 'Completed') return bookingRevenue(b);
+  if (b.paid) {
+    if (b.paymentOption === 'down') return Math.min(Number(b.amount) || 0, Number(b.amountDue || b.dp) || 0);
+    return Number(b.amount) || 0;
+  }
+  return 0;
+}
+
+function bookingBalanceDue(b) {
+  if (!b || b.status === 'Cancelled') return 0;
+  if (Array.isArray(b.payments) && b.payments.length > 0) {
+    const dmg = Number(b.damageFee) > 0 ? Number(b.damageFee) : 0;
+    const contractTotal = (Number(b.amount) || 0) + dmg;
+    return Math.max(0, Math.round((contractTotal - bookingCashCollected(b)) * 100) / 100);
+  }
+  if (typeof window !== 'undefined' && typeof window.bookingBalanceAmount === 'function') {
+    return window.bookingBalanceAmount(b);
+  }
+  if (b.status !== 'Confirmed') return 0;
+  return Math.max(0, (Number(b.amount) || 0) - bookingCashCollected(b));
+}
+
 function bookingRevenue(b) {
   const base = Number(b && b.amount) || 0;
   const dmg = (b && b.status === 'Completed' && b.damageFeePaid && Number(b.damageFee) > 0) ? Number(b.damageFee) : 0;
@@ -419,10 +453,11 @@ function renderSalesAnalytics() {
   const best = moneyIn.indexOf(Math.max(...moneyIn));
 
   const confirmedDeposits = activeConfirmed.reduce((s, b) => {
-    if (!b.paid) return s;
-    const paidAmt = Number(b.amountDue) > 0 ? Number(b.amountDue) : (Number(b.dp) || 0);
-    return s + paidAmt;
+    const cash = bookingCashCollected(b);
+    return s + cash;
   }, 0);
+  const cashCollected = Math.round(inRange.reduce((s, b) => s + bookingCashCollected(b), 0) * 100) / 100;
+  const totalBalanceDue = Math.round(inRange.reduce((s, b) => s + bookingBalanceDue(b), 0) * 100) / 100;
 
   document.getElementById('sales-range').textContent = range;
   const totalEl = document.getElementById('sales-total');
@@ -436,6 +471,10 @@ function renderSalesAnalytics() {
       totalEl.parentElement.appendChild(dmgSub);
     }
     const subNotes = [];
+    if (cashCollected > 0 || totalBalanceDue > 0) {
+      subNotes.push(`Cash Collected: ${fmtMoney(cashCollected)}`);
+      subNotes.push(`Balance Due: ${fmtMoney(totalBalanceDue)}`);
+    }
     if (sumTransport > 0) subNotes.push(`Transport: ${fmtMoney(sumTransport)}`);
     if (sumDamageFees > 0) subNotes.push(`Damages: ${fmtMoney(sumDamageFees)}`);
     dmgSub.textContent = subNotes.join(' · ');
@@ -474,9 +513,11 @@ function renderSalesAnalytics() {
     { label: 'Additional Menus & Special Requests', amount: sumAddCost, color: '#9333ea' },
     { label: 'Additional Guests (₱350/pax)', amount: sumAddGuests, color: '#d97706' },
     { label: 'Paid Damage / Conflict Fees', amount: sumDamageFees, color: '#dc2626' }
-  ], totalMoneyIn, confirmedDeposits > 0
+  ], totalMoneyIn, `${(cashCollected > 0 || totalBalanceDue > 0)
+    ? `<div class="sales-summary-note"><span><strong>Cash Collected</strong> (Verified): <strong>${fmtMoney(cashCollected)}</strong></span><span><strong>Balance Due:</strong> <strong style="color:${totalBalanceDue > 0 ? '#b42318' : '#15803d'}">${fmtMoney(totalBalanceDue)}</strong></span></div>`
+    : ''}${confirmedDeposits > 0
     ? `<div class="sales-summary-note"><span><strong>Confirmed Deposits Held</strong> (Upcoming events)</span><strong>${fmtMoney(confirmedDeposits)}</strong></div>`
-    : `<div class="sales-summary-note"><span>Completed Events Included: <strong>${sold.length}</strong></span><span>Avg/Event: <strong>${fmtMoney(sold.length ? Math.round(totalMoneyIn / sold.length) : 0)}</strong></span></div>`);
+    : `<div class="sales-summary-note"><span>Completed Events Included: <strong>${sold.length}</strong></span><span>Avg/Event: <strong>${fmtMoney(sold.length ? Math.round(totalMoneyIn / sold.length) : 0)}</strong></span></div>`}`);
 
   // Money Out breakdown by category
   const outByCat = new Map();

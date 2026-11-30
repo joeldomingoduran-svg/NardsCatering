@@ -2793,7 +2793,12 @@ async function submitPayModal() {
   btn.disabled = true;
   btn.textContent = 'Submitting...';
   try {
-    const res = await fetch('/bookings/' + payBookingState.id + '/payment', { method: 'POST', body: fd });
+    const token = sessionStorage.getItem('nards_customer_token') || '';
+    const res = await fetch('/bookings/' + payBookingState.id + '/payment', {
+      method: 'POST',
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+      body: fd
+    });
     const out = await res.json();
     if (!res.ok) throw new Error(out.error || 'Could not submit payment.');
     document.getElementById('payModal').classList.remove('show');
@@ -2886,9 +2891,13 @@ async function sendRequest() {
   const err = document.getElementById('reqErr');
   if (!session) return;
   try {
+    const token = sessionStorage.getItem('nards_customer_token') || '';
     const res = await fetch('/bookings/' + reqState.id + '/request', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: Object.assign(
+        { 'Content-Type': 'application/json' },
+        token ? { Authorization: 'Bearer ' + token } : {}
+      ),
       body: JSON.stringify({
         email: session.email,
         type: reqState.type,

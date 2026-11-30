@@ -228,9 +228,9 @@ exports.replaceDishIngredients = async (req, res) => {
     const normalized = ingredients
       .map((item) => ({
         inventory_id: Number(item.inventory_id),
-        qty_required: Number(item.qty_required)
+        qty_required: Math.round((Number(item.qty_required) || 0) * 1000) / 1000
       }))
-      .filter((item) => Number.isInteger(item.inventory_id) && Number.isInteger(item.qty_required) && item.qty_required > 0);
+      .filter((item) => Number.isInteger(item.inventory_id) && Number.isFinite(item.qty_required) && item.qty_required > 0);
 
     
     
