@@ -539,7 +539,7 @@
         <select id="ing-cat" data-dropdown="inventory_category">
           <option>Meat & Poultry</option><option>Seafood</option><option>Vegetables</option>
           <option>Dairy</option><option>Grains & Rice</option><option>Spices & Condiments</option>
-          <option>Beverages</option><option>Other</option>
+          <option>Beverages</option><option>Desserts</option><option>Supplies</option><option>Other</option>
         </select>
       </div>
       <div class="form-group"><label>Current Stock *</label><input id="ing-stock" type="number" min="0" step="1" placeholder="50"></div>
@@ -559,6 +559,16 @@
       <div class="form-group" id="ing-expiry-wrap" style="display:none;grid-column:1/-1">
         <label>Expiration Date *</label>
         <input id="ing-expiry" type="date">
+      </div>
+      <div class="form-group" id="ing-purchase-wrap" style="grid-column:1/-1;border-top:1px solid #eadfcd;padding-top:10px">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">
+          <input id="ing-record-purchase" type="checkbox" style="width:16px;height:16px" onchange="document.getElementById('ing-purchase-fields').style.display=this.checked?'grid':'none';if(this.checked&&typeof syncIngredientPurchaseTotal==='function')syncIngredientPurchaseTotal();">
+          <span>Record initial stock as Actual Purchase (Auto Money Out)</span>
+        </label>
+        <div id="ing-purchase-fields" style="display:none;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
+          <div class="form-group" style="margin:0"><label>Actual Total Cost (&#8369;) *</label><input id="ing-purchase-total" type="number" min="0" step="0.01" placeholder="Auto: qty × unit cost"></div>
+          <div class="form-group" style="margin:0"><label>Purchase Date</label><input id="ing-purchase-date" type="date"></div>
+        </div>
       </div>
     </div>
     <div class="modal-actions">
@@ -639,6 +649,18 @@
           <option value="rolls">rolls</option>
           <option value="boxes">boxes</option>
         </select>
+      </div>
+      <div class="form-group"><label>Unit Purchase Cost (&#8369;)</label><input id="ast-cost" type="number" min="0" step="0.01" placeholder="Actual purchase cost" oninput="if(typeof syncAssetPurchaseTotal==='function')syncAssetPurchaseTotal()"></div>
+      <div class="form-group"><label>Retail Price (&#8369;)</label><input id="ast-price" type="number" min="0" step="0.01" placeholder="Damage replacement price"></div>
+      <div class="form-group" id="ast-purchase-wrap" style="grid-column:1/-1;border-top:1px solid #eadfcd;padding-top:8px">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">
+          <input id="ast-record-purchase" type="checkbox" style="width:16px;height:16px" onchange="document.getElementById('ast-purchase-fields').style.display=this.checked?'grid':'none';if(this.checked&&typeof syncAssetPurchaseTotal==='function')syncAssetPurchaseTotal();">
+          <span>Record initial stock as Purchase (Auto Money Out)</span>
+        </label>
+        <div id="ast-purchase-fields" style="display:none;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
+          <div class="form-group" style="margin:0"><label>Total Purchase Cost (&#8369;) *</label><input id="ast-purchase-total" type="number" min="0" step="0.01" placeholder="Actual amount spent"></div>
+          <div class="form-group" style="margin:0"><label>Purchase Date</label><input id="ast-purchase-date" type="date"></div>
+        </div>
       </div>
     </div>
     <div class="modal-actions">
@@ -723,19 +745,46 @@
 
 
 <div class="modal-overlay" id="restock-modal">
-  <div class="modal" style="width:380px">
+  <div class="modal" style="width:420px">
     <div class="modal-title">
-      <span>Restock Ingredient</span>
+      <span>Restock / Record Purchase</span>
       <button class="modal-close" onclick="closeModal('restock-modal')">✕</button>
     </div>
-    <p style="font-size:14px;color:var(--text-muted);margin-bottom:16px">Adding stock to: <strong id="restock-name"></strong></p>
-    <div class="form-group">
-      <label>Add Quantity</label>
-      <input id="restock-qty" type="number" min="1" step="1" placeholder="Enter amount to add">
+    <p style="font-size:14px;color:var(--text-muted);margin-bottom:12px">Adding stock to: <strong id="restock-name"></strong></p>
+    <div class="form-grid">
+      <div class="form-group full">
+        <label>Entry Type *</label>
+        <select id="restock-mode" onchange="document.getElementById('restock-purchase-fields').style.display=this.value==='purchase'?'contents':'none'">
+          <option value="purchase">Actual Purchase (Auto Money Out)</option>
+          <option value="adjustment">Stock Adjustment / Correction (No Money Out)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Add Quantity *</label>
+        <input id="restock-qty" type="number" min="1" step="1" placeholder="Enter amount to add" oninput="if(typeof syncRestockPurchaseCost==='function')syncRestockPurchaseCost()">
+      </div>
+      <div id="restock-purchase-fields" style="display:contents">
+        <div class="form-group">
+          <label>Unit Cost (&#8369;)</label>
+          <input id="restock-unit-cost" type="number" min="0" step="0.01" placeholder="0.00" oninput="if(typeof syncRestockPurchaseCost==='function')syncRestockPurchaseCost()">
+        </div>
+        <div class="form-group">
+          <label>Actual Purchase Total (&#8369;) *</label>
+          <input id="restock-cost" type="number" min="0" step="0.01" placeholder="Actual amount paid">
+        </div>
+        <div class="form-group">
+          <label>Purchase Date *</label>
+          <input id="restock-date" type="date">
+        </div>
+        <div class="form-group full">
+          <label>Supplier (optional)</label>
+          <input id="restock-supplier" type="text" maxlength="120" placeholder="Supplier / Store name">
+        </div>
+      </div>
     </div>
     <div class="modal-actions">
       <button class="btn btn-outline" onclick="closeModal('restock-modal')">Cancel</button>
-      <button class="btn btn-primary" onclick="confirmRestock()">Add Stock</button>
+      <button class="btn btn-primary" onclick="confirmRestock()">Save Stock</button>
     </div>
   </div>
 </div>
@@ -926,29 +975,10 @@ async function logout() {
 const STORAGE_KEY = 'nards_admin_data';
 
 const defaultData = {
-  bookings: [
-    { id: 'BK-001', client: 'Maria Santos', phone: '0917-123-4567', email: 'maria@email.com', event: 'Wedding', date: '2025-08-15', time: '12:00', guests: 200, package: 'Gold Package', venue: 'Heritage Hotel, Pasig', amount: 96000, dp: 30000, status: 'Confirmed', notes: 'No pork dishes.' },
-    { id: 'BK-002', client: 'Jose Reyes', phone: '0918-987-6543', email: '', event: 'Birthday Party', date: '2025-07-20', time: '18:00', guests: 80, package: 'Silver Package', venue: 'Home, Marikina', amount: 28000, dp: 10000, status: 'Pending', notes: '' },
-  ],
-  inventory: [
-    { id: 'ing1', name: 'Chicken Breast', category: 'Meat & Poultry', stock: 45, unit: 'kg', min: 20, good: 50, updated: today() },
-    { id: 'ing2', name: 'Pork Belly', category: 'Meat & Poultry', stock: 8, unit: 'kg', min: 15, good: 40, updated: today() },
-    { id: 'ing3', name: 'Rice (Sinandomeng)', category: 'Grains & Rice', stock: 120, unit: 'kg', min: 50, good: 150, updated: today() },
-    { id: 'ing4', name: 'Tomatoes', category: 'Vegetables', stock: 5, unit: 'kg', min: 10, good: 25, updated: today() },
-    { id: 'ing5', name: 'Onions', category: 'Vegetables', stock: 18, unit: 'kg', min: 8, good: 20, updated: today() },
-    { id: 'ing6', name: 'Cooking Oil', category: 'Spices & Condiments', stock: 25, unit: 'L', min: 10, good: 30, updated: today() },
-    { id: 'ing7', name: 'Shrimp', category: 'Seafood', stock: 3, unit: 'kg', min: 10, good: 20, updated: today() },
-    { id: 'ing8', name: 'Pasta (Spaghetti)', category: 'Grains & Rice', stock: 30, unit: 'kg', min: 10, good: 40, updated: today() },
-  ],
-  menus: [
-    { id: 'pkg1', name: 'Silver Package', price: 350, minGuests: 50, inclusions: '5 Main Dishes, 2 Pasta, Rice, Soft Drinks, Waiters' },
-    { id: 'pkg2', name: 'Gold Package', price: 480, minGuests: 100, inclusions: '7 Main Dishes, 3 Pasta, Rice, Free Flowing Drinks, 2 Desserts, Waiters, Chafing Dishes' },
-    { id: 'pkg3', name: 'Platinum Package', price: 650, minGuests: 150, inclusions: '10 Main Dishes, 4 Pasta, Lechon, Free Flowing Drinks, 3 Desserts, Full Setup, Waiters, Decorations' }
-  ],
-  clients: [
-    { id: 'cl1', name: 'Maria Santos', phone: '0917-123-4567', email: 'maria@email.com', address: 'Pasig City' },
-    { id: 'cl2', name: 'Jose Reyes', phone: '0918-987-6543', email: '', address: 'Marikina City' },
-  ],
+  bookings: [],
+  inventory: [],
+  menus: [],
+  clients: [],
   deletedBookingIds: []
 };
 
@@ -1059,6 +1089,13 @@ async function syncFromAPI() {
         changed = true;
       }
     });
+    const serverIds = new Set(rows.map(r => 'DB-' + r.id));
+    for (let i = data.bookings.length - 1; i >= 0; i--) {
+      if (!serverIds.has(String(data.bookings[i]?.id || ''))) {
+        data.bookings.splice(i, 1);
+        changed = true;
+      }
+    }
     if (changed) saveData();
   } catch(e) {
     console.error('Booking sync failed:', e);
@@ -1380,17 +1417,32 @@ async function openBookingModal(idx) {
   openModal('booking-modal');
 }
 
+function syncIngredientPurchaseTotal() {
+  const q = Number(document.getElementById('ing-stock')?.value || 0);
+  const c = Number(document.getElementById('ing-cost')?.value || 0);
+  const totEl = document.getElementById('ing-purchase-total');
+  if (totEl && q > 0 && c > 0) totEl.value = String(Math.round(q * c * 100) / 100);
+}
+
 function openIngredientModal(idx) {
   editIdx.ingredient = idx !== undefined ? idx : -1;
   document.getElementById('ing-modal-title').textContent = idx !== undefined ? 'Edit Ingredient' : 'Add Ingredient';
-  ['ing-name','ing-stock','ing-min','ing-good','ing-cost','ing-supplier','ing-expiry'].forEach(f => {
+  ['ing-name','ing-stock','ing-min','ing-good','ing-cost','ing-supplier','ing-expiry','ing-purchase-total'].forEach(f => {
     const el = document.getElementById(f);
     if (el) el.value = '';
   });
   const perEl = document.getElementById('ing-perishable');
   const expWrap = document.getElementById('ing-expiry-wrap');
+  const purWrap = document.getElementById('ing-purchase-wrap');
+  const purCb = document.getElementById('ing-record-purchase');
+  const purFields = document.getElementById('ing-purchase-fields');
+  const purDate = document.getElementById('ing-purchase-date');
   if (perEl) perEl.checked = false;
   if (expWrap) expWrap.style.display = 'none';
+  if (purCb) purCb.checked = false;
+  if (purFields) purFields.style.display = 'none';
+  if (purDate) purDate.value = today();
+  if (purWrap) purWrap.style.display = idx === undefined ? 'block' : 'none';
   if (idx !== undefined) {
     const i = data.inventory[idx];
     document.getElementById('ing-name').value  = i.name;
@@ -1447,10 +1499,30 @@ async function openMenuModal(packageId) {
 }
 function openClientModal() { openModal('client-modal'); ['cl-name','cl-phone','cl-email','cl-addr'].forEach(f => document.getElementById(f).value = ''); }
 
+function syncRestockPurchaseCost() {
+  const q = Number(document.getElementById('restock-qty')?.value || 0);
+  const u = Number(document.getElementById('restock-unit-cost')?.value || 0);
+  const cEl = document.getElementById('restock-cost');
+  if (cEl && q > 0 && u > 0) cEl.value = String(Math.round(q * u * 100) / 100);
+}
+
 function openRestockModal(idx) {
   restockIdx = idx;
-  document.getElementById('restock-name').textContent = data.inventory[idx].name;
+  const item = data.inventory[idx] || {};
+  document.getElementById('restock-name').textContent = item.name || '';
   document.getElementById('restock-qty').value = '';
+  const modeEl = document.getElementById('restock-mode');
+  const fieldsEl = document.getElementById('restock-purchase-fields');
+  const unitCostEl = document.getElementById('restock-unit-cost');
+  const costEl = document.getElementById('restock-cost');
+  const dateEl = document.getElementById('restock-date');
+  const supEl = document.getElementById('restock-supplier');
+  if (modeEl) modeEl.value = 'purchase';
+  if (fieldsEl) fieldsEl.style.display = 'contents';
+  if (unitCostEl) unitCostEl.value = Number(item.costPerUnit) > 0 ? String(item.costPerUnit) : '';
+  if (costEl) costEl.value = '';
+  if (dateEl) dateEl.value = today();
+  if (supEl) supEl.value = item.supplier || '';
   openModal('restock-modal');
 }
 
@@ -1615,26 +1687,40 @@ async function saveIngredient() {
     updated:      today()
   };
 
+  const editing = editIdx.ingredient >= 0 ? data.inventory[editIdx.ingredient] : null;
+  const invId = editing ? Number(editing.id) : null;
+  const recordPurchase = !invId && Boolean(document.getElementById('ing-record-purchase')?.checked);
+  const purchaseCost = parseFloat(document.getElementById('ing-purchase-total')?.value || '0') || 0;
+  const purchaseDate = document.getElementById('ing-purchase-date')?.value || today();
+  if (recordPurchase && stockInt > 0 && purchaseCost <= 0 && costPerUnit <= 0) {
+    notify('Enter the actual unit cost or total purchase cost to record Money Out.', '⚠️');
+    return;
+  }
+
   try {
-    const editing = editIdx.ingredient >= 0 ? data.inventory[editIdx.ingredient] : null;
-    const invId = editing ? Number(editing.id) : null;
     const url = invId ? `${API}/inventory/${invId}` : `${API}/inventory`;
     const method = invId ? 'PUT' : 'POST';
+    const payload = {
+      name,
+      quantity: stockInt,
+      threshold: minInt,
+      category: ing.category,
+      unit: ing.unit,
+      good_level: goodInt,
+      is_perishable: isPerishable,
+      expiry_date: isPerishable ? expiryDate : null,
+      cost_per_unit: costPerUnit,
+      supplier
+    };
+    if (recordPurchase) {
+      payload.recordPurchase = true;
+      payload.purchaseCost = purchaseCost > 0 ? purchaseCost : Math.round(stockInt * costPerUnit * 100) / 100;
+      payload.purchaseDate = purchaseDate;
+    }
     const res = await fetch(url, {
       method,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name,
-        quantity: stockInt,
-        threshold: minInt,
-        category: ing.category,
-        unit: ing.unit,
-        good_level: goodInt,
-        is_perishable: isPerishable,
-        expiry_date: isPerishable ? expiryDate : null,
-        cost_per_unit: costPerUnit,
-        supplier
-      })
+      body: JSON.stringify(payload)
     });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -1724,29 +1810,51 @@ async function confirmRestock() {
   const current = data.inventory[restockIdx];
   const invId = Number(current.id);
   if (!invId) { notify('Ingredient is not synced to server yet', '⚠️'); return; }
+  const mode = document.getElementById('restock-mode')?.value || 'purchase';
+  const unitCost = parseFloat(document.getElementById('restock-unit-cost')?.value || '0') || 0;
+  const purchaseCost = parseFloat(document.getElementById('restock-cost')?.value || '0') || 0;
+  const purchaseDate = document.getElementById('restock-date')?.value || today();
+  const supplier = (document.getElementById('restock-supplier')?.value ?? current.supplier ?? '').trim();
+  if (mode === 'purchase' && purchaseCost <= 0 && unitCost <= 0) {
+    notify('Enter the actual unit cost or total purchase cost greater than 0.', '⚠️');
+    return;
+  }
   try {
-    const res = await fetch(`${API}/inventory/${invId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: current.name,
-        quantity: Number(current.stock) + qty,
-        threshold: Number(current.min) || 0,
-        category: current.category,
-        unit: current.unit,
-        good_level: current.good,
-        is_perishable: Boolean(current.isPerishable),
-        expiry_date: current.expiryDate || null,
-        cost_per_unit: current.costPerUnit || 0,
-        supplier: current.supplier || ''
-      })
-    });
+    const res = mode === 'purchase'
+      ? await fetch(`${API}/inventory/${invId}/purchase`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            quantity: qty,
+            unitCost,
+            purchaseCost: purchaseCost > 0 ? purchaseCost : Math.round(qty * unitCost * 100) / 100,
+            purchaseDate,
+            supplier
+          })
+        })
+      : await fetch(`${API}/inventory/${invId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: current.name,
+            quantity: Number(current.stock) + qty,
+            threshold: Number(current.min) || 0,
+            category: current.category,
+            unit: current.unit,
+            good_level: current.good,
+            is_perishable: Boolean(current.isPerishable),
+            expiry_date: current.expiryDate || null,
+            cost_per_unit: current.costPerUnit || 0,
+            supplier: current.supplier || '',
+            reason: `Stock adjustment (+${qty})`
+          })
+        });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) { notify(out.error || 'Failed to update stock', '❌'); return; }
     if (res.status === 202 || out.pendingApproval) {
       closeModal('restock-modal');
       if (window.loadApprovalsList) window.loadApprovalsList();
-      notify(out.message || 'Restock request submitted for Administrator approval.', '⏳');
+      notify(out.message || 'Request submitted for Administrator approval.', '⏳');
       return;
     }
 
@@ -1755,7 +1863,7 @@ async function confirmRestock() {
     await syncInventoryFromAPI();
     closeModal('restock-modal');
     renderInventory();
-    notify('Stock updated!', '✅');
+    notify(out.message || 'Stock updated!', '✅');
   } catch (e) {
     notify('Server not connected', '❌');
   }
@@ -2852,6 +2960,13 @@ function setAssetArchiveView(showArchive) {
   renderAssets();
 }
 
+function syncAssetPurchaseTotal() {
+  const q = Number(document.getElementById('ast-qty')?.value || 0);
+  const c = Number(document.getElementById('ast-cost')?.value || 0);
+  const totEl = document.getElementById('ast-purchase-total');
+  if (totEl && q > 0 && c > 0) totEl.value = String(Math.round(q * c * 100) / 100);
+}
+
 function openAssetModal(assetId) {
   const asset = assetId ? assetsList.find(a => a.id === assetId) : null;
   editAssetId = assetId || null;
@@ -2859,6 +2974,20 @@ function openAssetModal(assetId) {
   document.getElementById('ast-name').value = asset ? asset.name     : '';
   document.getElementById('ast-qty').value  = asset ? asset.quantity : '';
   document.getElementById('ast-unit').value = asset ? asset.unit     : 'pcs';
+  const costEl = document.getElementById('ast-cost');
+  if (costEl) costEl.value = asset ? (Number(asset.cost_per_unit) || '') : '';
+  const priceEl = document.getElementById('ast-price');
+  if (priceEl) priceEl.value = asset ? (Number(asset.retail_price) || 0) : '';
+  const purWrap = document.getElementById('ast-purchase-wrap');
+  const purCb = document.getElementById('ast-record-purchase');
+  const purFields = document.getElementById('ast-purchase-fields');
+  const purTot = document.getElementById('ast-purchase-total');
+  const purDate = document.getElementById('ast-purchase-date');
+  if (purCb) purCb.checked = false;
+  if (purFields) purFields.style.display = 'none';
+  if (purTot) purTot.value = '';
+  if (purDate) purDate.value = today();
+  if (purWrap) purWrap.style.display = asset ? 'none' : 'block';
   openModal('asset-modal');
 }
 
@@ -2866,14 +2995,32 @@ async function saveAsset() {
   const name     = document.getElementById('ast-name').value.trim();
   const quantity = document.getElementById('ast-qty').value;
   const unit     = document.getElementById('ast-unit').value;
+  const retailRaw = document.getElementById('ast-price')?.value ?? '';
+  const costRaw = document.getElementById('ast-cost')?.value ?? '';
   if (!name || quantity === '') { notify('Fill required fields', '⚠️'); return; }
+  const qtyInt = Number(quantity);
+  if (!Number.isInteger(qtyInt) || qtyInt < 0) { notify('Asset quantity must be a whole number (0 or greater).', '⚠️'); return; }
+  const retail_price = retailRaw === '' ? 0 : Math.round(Number(retailRaw) * 100) / 100;
+  const cost_per_unit = costRaw === '' ? 0 : Math.round(Number(costRaw) * 100) / 100;
   const duplicate = assetsList.find(asset => asset.id !== editAssetId
     && String(asset.name || '').trim().toLowerCase() === name.toLowerCase());
   if (duplicate) {
     notify('An asset with this name already exists. Restore or edit the existing item.', '⚠️');
     return;
   }
-  const body = { name, quantity: parseInt(quantity), unit };
+  const recordPurchase = !editAssetId && Boolean(document.getElementById('ast-record-purchase')?.checked);
+  const purchaseCost = parseFloat(document.getElementById('ast-purchase-total')?.value || '0') || 0;
+  const purchaseDate = document.getElementById('ast-purchase-date')?.value || today();
+  if (recordPurchase && qtyInt > 0 && purchaseCost <= 0 && cost_per_unit <= 0) {
+    notify('Enter the actual unit purchase cost or total purchase cost to record Money Out.', '⚠️');
+    return;
+  }
+  const body = { name, quantity: parseInt(quantity), unit, retail_price, cost_per_unit };
+  if (recordPurchase) {
+    body.recordPurchase = true;
+    body.purchaseCost = purchaseCost > 0 ? purchaseCost : Math.round(qtyInt * cost_per_unit * 100) / 100;
+    body.purchaseDate = purchaseDate;
+  }
   try {
     const url    = editAssetId ? `${API}/assets/${editAssetId}` : `${API}/assets`;
     const method = editAssetId ? 'PUT' : 'POST';

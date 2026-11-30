@@ -10,7 +10,7 @@ const CATEGORIES = {
 
 const SEED = {
   event_type: ['Wedding', 'Birthday Party', 'Christening', 'Debut', 'Baptismal', 'Party', 'Anniversary', 'House Blessing', 'Corporate Event', 'Other'],
-  inventory_category: ['Meat & Poultry', 'Seafood', 'Vegetables', 'Dairy', 'Grains & Rice', 'Spices & Condiments', 'Beverages', 'Other'],
+  inventory_category: ['Meat & Poultry', 'Seafood', 'Vegetables', 'Dairy', 'Grains & Rice', 'Spices & Condiments', 'Beverages', 'Desserts', 'Supplies', 'Other'],
   inventory_unit: ['kg', 'g', 'L', 'mL', 'pcs', 'sacks', 'boxes', 'cans'],
   asset_unit: ['pcs', 'sets', 'units'],
   dish_category: ['Main Course', 'Pasta', 'Soup', 'Salad', 'Dessert', 'Bread', 'Beverage', 'Rice', 'Other']
@@ -20,13 +20,22 @@ exports.seedDropdowns = async () => {
   const [existing] = await pool.query('SELECT category FROM dropdown_options GROUP BY category');
   const seeded = new Set(existing.map((r) => r.category));
   for (const [category, labels] of Object.entries(SEED)) {
-    if (seeded.has(category)) continue;
-    let order = 0;
-    for (const label of labels) {
-      await pool.query(
-        'INSERT INTO dropdown_options (category, label, sort_order, is_active) VALUES (?, ?, ?, 1) ON CONFLICT (category, label) DO NOTHING RETURNING id',
-        [category, label, ++order]
-      );
+    if (!seeded.has(category)) {
+      let order = 0;
+      for (const label of labels) {
+        await pool.query(
+          'INSERT INTO dropdown_options (category, label, sort_order, is_active) VALUES (?, ?, ?, 1) ON CONFLICT (category, label) DO NOTHING RETURNING id',
+          [category, label, ++order]
+        );
+      }
+    } else if (category === 'inventory_category') {
+      let order = 20;
+      for (const label of ['Desserts', 'Supplies']) {
+        await pool.query(
+          'INSERT INTO dropdown_options (category, label, sort_order, is_active) VALUES (?, ?, ?, 1) ON CONFLICT (category, label) DO NOTHING RETURNING id',
+          [category, label, ++order]
+        );
+      }
     }
   }
 };

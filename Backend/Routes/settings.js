@@ -10,6 +10,8 @@ router.get('/booking-advisory', settingsController.getBookingAdvisory);
 router.put('/booking-advisory', requireInternalUser, requireAdmin, settingsController.setBookingAdvisory);
 router.get('/expenses', requireInternalUser, requireAdmin, settingsController.listExpenses);
 router.post('/expenses', requireInternalUser, requireAdmin, settingsController.createExpense);
+router.put('/expenses/:id', requireInternalUser, requireAdmin, settingsController.updateExpense);
+router.patch('/expenses/:id/cancel', requireInternalUser, requireAdmin, settingsController.cancelExpense);
 router.delete('/expenses/:id', requireInternalUser, requireAdmin, settingsController.deleteExpense);
 
 module.exports = router;

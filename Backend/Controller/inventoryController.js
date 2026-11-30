@@ -8,6 +8,27 @@ const {
   createApprovalRequest,
   listApprovalRequests
 } = require('../Model/stockMovements');
+const {
+  roundMoney,
+  normalizeIsoDate,
+  isInventoryDessertLinked,
+  resolveActualPurchaseAmount,
+  recordPurchaseExpense
+} = require('../Model/purchaseExpenses');
+
+function parseBoolFlag(v) {
+  return v === true || v === 1 || String(v || '').toLowerCase() === 'true' || String(v || '') === '1';
+}
+
+function parsePurchaseMeta(body = {}) {
+  const recordPurchase = parseBoolFlag(body.recordPurchase ?? body.record_purchase ?? body.isPurchase ?? body.is_purchase);
+  const purchaseCost = body.purchaseCost ?? body.purchase_cost ?? body.totalCost ?? body.total_cost;
+  const purchaseDate = normalizeIsoDate(body.purchaseDate ?? body.purchase_date ?? body.expenseDate ?? body.expense_date);
+  const expenseCategory = String(body.expenseCategory ?? body.expense_category ?? '').trim().slice(0, 60);
+  const referenceKey = body.purchaseRef ? String(body.purchaseRef).trim().slice(0, 100) : '';
+  const notes = String(body.notes ?? body.purchaseNotes ?? '').trim().slice(0, 120);
+  return { recordPurchase, purchaseCost, purchaseDate, expenseCategory, referenceKey, notes };
+}
 
 function parseIngredientInput(body = {}) {
   const name = String(body.name || '').trim().slice(0, 120);
@@ -59,13 +80,29 @@ exports.createInventory = async (req, res) => {
       return res.status(400).json({ error: 'Expiration date is required for perishable items.' });
     }
 
+    const pMeta = parsePurchaseMeta(req.body);
+    const actualPurchaseTotal = pMeta.recordPurchase
+      ? resolveActualPurchaseAmount({ quantity: parsed.quantity, unitCost: parsed.cost_per_unit, totalCost: pMeta.purchaseCost })
+      : 0;
+    if (pMeta.recordPurchase && parsed.quantity > 0 && actualPurchaseTotal <= 0) {
+      return res.status(400).json({ error: 'Enter the actual unit cost or total purchase cost greater than 0 to record a purchase expense.' });
+    }
+
     if (req.user?.role === 'manager') {
       const requestId = await createApprovalRequest({
         actionType: 'create',
         targetType: 'ingredient',
         itemName: parsed.name,
-        payload: parsed,
-        summary: `Add ingredient "${parsed.name}" (${parsed.quantity} ${parsed.unit}${parsed.is_perishable ? ', perishable, exp ' + parsed.expiry_date : ''})`,
+        payload: {
+          ...parsed,
+          recordPurchase: pMeta.recordPurchase,
+          purchaseCost: actualPurchaseTotal,
+          purchaseDate: pMeta.purchaseDate,
+          expenseCategory: pMeta.expenseCategory,
+          referenceKey: pMeta.referenceKey,
+          notes: pMeta.notes
+        },
+        summary: `Add ingredient "${parsed.name}" (${parsed.quantity} ${parsed.unit}${parsed.is_perishable ? ', perishable, exp ' + parsed.expiry_date : ''}${pMeta.recordPurchase && actualPurchaseTotal > 0 ? ', Purchase ₱' + actualPurchaseTotal.toLocaleString('en-PH') : ''})`,
         user: req.user
       });
       await notify('approval', 'Inventory Approval Required', `${req.user.username} requested to add "${parsed.name}" (${parsed.quantity} ${parsed.unit}).`, ['admin'], 'inventory');
@@ -77,17 +114,38 @@ exports.createInventory = async (req, res) => {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [parsed.name, parsed.category, parsed.quantity, parsed.unit, parsed.threshold, parsed.good_level, parsed.is_perishable, parsed.expiry_date, parsed.cost_per_unit, parsed.supplier]
     );
-    await recordMovement(pool, {
+    const movId = await recordMovement(pool, {
       itemType: 'ingredient',
       itemId: result.insertId,
       itemName: parsed.name,
       changeQty: parsed.quantity,
       previousQty: 0,
       newQty: parsed.quantity,
-      reason: 'Initial stock added',
+      reason: pMeta.recordPurchase && actualPurchaseTotal > 0 ? 'Purchased initial stock' : 'Initial stock added',
       actor: req.user?.username || 'system'
     });
-    res.status(201).json({ message: 'Inventory item created', inventoryId: result.insertId });
+    let expenseId = null;
+    if (pMeta.recordPurchase && parsed.quantity > 0 && actualPurchaseTotal > 0) {
+      expenseId = await recordPurchaseExpense(pool, {
+        targetType: 'ingredient',
+        sourceType: 'inventory_purchase',
+        sourceId: movId || result.insertId,
+        referenceKey: pMeta.referenceKey || (movId ? `inv_mov:${movId}` : `inv_init:${result.insertId}`),
+        itemId: result.insertId,
+        itemName: parsed.name,
+        itemCategory: parsed.category,
+        category: pMeta.expenseCategory,
+        quantity: parsed.quantity,
+        unitCost: parsed.cost_per_unit,
+        totalCost: actualPurchaseTotal,
+        unit: parsed.unit,
+        supplier: parsed.supplier,
+        purchaseDate: pMeta.purchaseDate,
+        notes: pMeta.notes,
+        actor: req.user?.username || 'Admin'
+      });
+    }
+    res.status(201).json({ message: 'Inventory item created', inventoryId: result.insertId, expenseId });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -176,6 +234,120 @@ exports.updateInventory = async (req, res) => {
     res.json({ message: 'Inventory updated' });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+};
+
+exports.purchaseInventory = async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const qty = Math.trunc(Number(req.body?.quantity ?? 0));
+    if (!Number.isInteger(qty) || qty <= 0) {
+      return res.status(400).json({ error: 'Purchase quantity must be a whole number greater than 0.' });
+    }
+    const [curRows] = await pool.query('SELECT * FROM Inventory WHERE id=? LIMIT 1', [req.params.id]);
+    if (!curRows.length) return res.status(404).json({ error: 'Inventory item not found' });
+    const item = curRows[0];
+
+    const rawUnitCost = req.body?.unitCost ?? req.body?.unit_cost ?? req.body?.cost_per_unit ?? req.body?.costPerUnit;
+    const unitCost = rawUnitCost !== undefined && rawUnitCost !== null && String(rawUnitCost).trim() !== ''
+      ? roundMoney(rawUnitCost)
+      : roundMoney(item.cost_per_unit);
+    const rawTotal = req.body?.purchaseCost ?? req.body?.purchase_cost ?? req.body?.totalCost ?? req.body?.amount;
+    const actualTotal = resolveActualPurchaseAmount({ quantity: qty, unitCost, totalCost: rawTotal });
+    if (actualTotal <= 0) {
+      return res.status(400).json({ error: 'Enter the actual purchase cost or unit cost greater than 0.' });
+    }
+    const effectiveUnitCost = unitCost > 0 ? unitCost : roundMoney(actualTotal / qty);
+    const purchaseDate = normalizeIsoDate(req.body?.purchaseDate ?? req.body?.purchase_date ?? req.body?.expenseDate);
+    const supplier = req.body?.supplier !== undefined
+      ? (String(req.body.supplier || '').trim().slice(0, 120) || null)
+      : (item.supplier || null);
+    const expenseCategory = String(req.body?.expenseCategory ?? req.body?.expense_category ?? '').trim().slice(0, 60);
+    const notes = String(req.body?.notes ?? '').trim().slice(0, 120);
+    const referenceKey = req.body?.purchaseRef ? String(req.body.purchaseRef).trim().slice(0, 100) : '';
+    const rawExp = req.body?.expiryDate ?? req.body?.expiry_date ?? '';
+    const expiryDate = /^\d{4}-\d{2}-\d{2}/.test(String(rawExp || '').trim()) ? String(rawExp).trim().slice(0, 10) : item.expiry_date;
+
+    if (req.user?.role === 'manager') {
+      const requestId = await createApprovalRequest({
+        actionType: 'purchase',
+        targetType: 'ingredient',
+        targetId: item.id,
+        itemName: item.name,
+        payload: {
+          quantity: qty,
+          unit_cost: effectiveUnitCost,
+          purchaseCost: actualTotal,
+          purchaseDate,
+          supplier,
+          expenseCategory,
+          expiry_date: expiryDate,
+          notes,
+          referenceKey,
+          recordPurchase: true
+        },
+        summary: `Purchase +${qty} ${item.unit || 'pcs'} of "${item.name}" (₱${actualTotal.toLocaleString('en-PH')})`,
+        user: req.user
+      });
+      await notify('approval', 'Inventory Purchase Approval Required', `${req.user.username} requested purchase of ${qty} ${item.unit || 'pcs'} "${item.name}" (₱${actualTotal.toLocaleString('en-PH')}).`, ['admin'], 'inventory');
+      return res.status(202).json({ pendingApproval: true, requestId, message: 'Purchase request submitted for Administrator approval.' });
+    }
+
+    await conn.beginTransaction();
+    const [locked] = await conn.query('SELECT * FROM Inventory WHERE id=? FOR UPDATE', [req.params.id]);
+    if (!locked.length) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Inventory item not found' });
+    }
+    const prevQty = Math.trunc(Number(locked[0].quantity) || 0);
+    const newQty = prevQty + qty;
+    await conn.query(
+      'UPDATE Inventory SET quantity=?, cost_per_unit=?, supplier=?, expiry_date=?, updated_at=NOW() WHERE id=?',
+      [newQty, effectiveUnitCost > 0 ? effectiveUnitCost : locked[0].cost_per_unit, supplier, expiryDate || null, item.id]
+    );
+    const movId = await recordMovement(conn, {
+      itemType: 'ingredient',
+      itemId: item.id,
+      itemName: locked[0].name,
+      changeQty: qty,
+      previousQty: prevQty,
+      newQty,
+      reason: `Purchased (+${qty} ${locked[0].unit || 'pcs'} @ ₱${effectiveUnitCost.toLocaleString('en-PH')})${notes ? ' · ' + notes : ''}`,
+      actor: req.user?.username || 'system'
+    });
+    const dessertLinked = await isInventoryDessertLinked(conn, item.id);
+    const expenseId = await recordPurchaseExpense(conn, {
+      targetType: 'ingredient',
+      sourceType: 'inventory_purchase',
+      sourceId: movId || item.id,
+      referenceKey: referenceKey || (movId ? `inv_mov:${movId}` : `inv_purch:${item.id}:${Date.now()}`),
+      itemId: item.id,
+      itemName: locked[0].name,
+      itemCategory: locked[0].category,
+      isDessertLinked: dessertLinked,
+      category: expenseCategory,
+      quantity: qty,
+      unitCost: effectiveUnitCost,
+      totalCost: actualTotal,
+      unit: locked[0].unit || 'pcs',
+      supplier,
+      purchaseDate,
+      notes,
+      actor: req.user?.username || 'Admin'
+    });
+    await conn.commit();
+    res.status(201).json({
+      message: `Purchased ${qty} ${locked[0].unit || 'pcs'} of ${locked[0].name} and recorded ₱${actualTotal.toLocaleString('en-PH')} in Money Out.`,
+      inventoryId: item.id,
+      newQuantity: newQty,
+      expenseId,
+      expenseAmount: actualTotal
+    });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    res.status(500).json({ error: err.message });
+  } finally {
+    conn.release();
   }
 };
 
@@ -347,10 +519,70 @@ exports.reviewApproval = async (req, res) => {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
             [payload.name, payload.category || 'Other', payload.quantity || 0, payload.unit || 'pcs', payload.threshold || 0, payload.good_level || 0, payload.is_perishable ? 1 : 0, payload.expiry_date || null, payload.cost_per_unit || 0, payload.supplier || null]
           );
-          await recordMovement(conn, {
+          const movId = await recordMovement(conn, {
             itemType: 'ingredient', itemId: ins.insertId, itemName: payload.name,
             changeQty: Number(payload.quantity) || 0, previousQty: 0, newQty: Number(payload.quantity) || 0,
-            reason: 'Initial stock added (Admin approved)', actor: actorLabel
+            reason: payload.recordPurchase ? 'Purchased initial stock (Admin approved)' : 'Initial stock added (Admin approved)',
+            actor: actorLabel
+          });
+          if (payload.recordPurchase && Number(payload.quantity) > 0) {
+            await recordPurchaseExpense(conn, {
+              targetType: 'ingredient',
+              sourceType: 'inventory_purchase',
+              sourceId: movId || reqRow.id,
+              referenceKey: payload.referenceKey || `approval:${reqRow.id}`,
+              itemId: ins.insertId,
+              itemName: payload.name,
+              itemCategory: payload.category || 'Other',
+              category: payload.expenseCategory,
+              quantity: Number(payload.quantity) || 0,
+              unitCost: Number(payload.cost_per_unit) || 0,
+              totalCost: payload.purchaseCost,
+              unit: payload.unit || 'pcs',
+              supplier: payload.supplier || null,
+              purchaseDate: payload.purchaseDate,
+              notes: payload.notes,
+              actor: actorLabel
+            });
+          }
+        } else if (reqRow.action_type === 'purchase') {
+          const [cur] = await conn.query('SELECT * FROM Inventory WHERE id=? FOR UPDATE', [reqRow.target_id]);
+          if (!cur.length) { await conn.rollback(); return res.status(404).json({ error: 'Target ingredient no longer exists.' }); }
+          const prevQty = Math.trunc(Number(cur[0].quantity) || 0);
+          const addQty = Math.max(0, Math.trunc(Number(payload.quantity) || 0));
+          const newQty = prevQty + addQty;
+          const unitCost = Number(payload.unit_cost) > 0 ? Number(payload.unit_cost) : Number(cur[0].cost_per_unit) || 0;
+          const supplier = payload.supplier !== undefined ? payload.supplier : cur[0].supplier;
+          const expDate = payload.expiry_date || cur[0].expiry_date;
+          await conn.query(
+            'UPDATE Inventory SET quantity=?, cost_per_unit=?, supplier=?, expiry_date=?, updated_at=NOW() WHERE id=?',
+            [newQty, unitCost, supplier || null, expDate || null, cur[0].id]
+          );
+          const movId = await recordMovement(conn, {
+            itemType: 'ingredient', itemId: cur[0].id, itemName: cur[0].name,
+            changeQty: addQty, previousQty: prevQty, newQty,
+            reason: `Purchased (+${addQty} ${cur[0].unit || 'pcs'}) (Admin approved)`,
+            actor: actorLabel
+          });
+          const dessertLinked = await isInventoryDessertLinked(conn, cur[0].id);
+          await recordPurchaseExpense(conn, {
+            targetType: 'ingredient',
+            sourceType: 'inventory_purchase',
+            sourceId: movId || reqRow.id,
+            referenceKey: payload.referenceKey || `approval:${reqRow.id}`,
+            itemId: cur[0].id,
+            itemName: cur[0].name,
+            itemCategory: cur[0].category,
+            isDessertLinked: dessertLinked,
+            category: payload.expenseCategory,
+            quantity: addQty,
+            unitCost,
+            totalCost: payload.purchaseCost,
+            unit: cur[0].unit || 'pcs',
+            supplier: supplier || null,
+            purchaseDate: payload.purchaseDate,
+            notes: payload.notes,
+            actor: actorLabel
           });
         } else if (reqRow.action_type === 'update' || reqRow.action_type === 'restock') {
           const [cur] = await conn.query('SELECT quantity FROM Inventory WHERE id=? LIMIT 1', [reqRow.target_id]);
@@ -388,24 +620,80 @@ exports.reviewApproval = async (req, res) => {
       } else if (reqRow.target_type === 'asset') {
         if (reqRow.action_type === 'asset_create') {
           const retailPrice = Math.max(0, Math.round((Number(payload.retail_price ?? payload.retailPrice) || 0) * 100) / 100);
+          const costPerUnit = Math.max(0, Math.round((Number(payload.cost_per_unit ?? payload.costPerUnit) || 0) * 100) / 100);
           const [ins] = await conn.query(
-            'INSERT INTO CateringAssets (name, quantity, unit, retail_price, damaged_qty, damage_notes) VALUES (?, ?, ?, ?, ?, ?)',
-            [payload.name, Number(payload.quantity) || 0, payload.unit || 'pcs', retailPrice, Number(payload.damaged_qty) || 0, payload.damage_notes || null]
+            'INSERT INTO CateringAssets (name, quantity, unit, retail_price, cost_per_unit, damaged_qty, damage_notes) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [payload.name, Number(payload.quantity) || 0, payload.unit || 'pcs', retailPrice, costPerUnit, Number(payload.damaged_qty) || 0, payload.damage_notes || null]
           );
-          await recordMovement(conn, {
+          const movId = await recordMovement(conn, {
             itemType: 'asset', itemId: ins.insertId, itemName: payload.name,
             changeQty: Number(payload.quantity) || 0, previousQty: 0, newQty: Number(payload.quantity) || 0,
-            reason: 'Initial asset stock added (Admin approved)', actor: actorLabel
+            reason: payload.recordPurchase ? 'Purchased initial asset stock (Admin approved)' : 'Initial asset stock added (Admin approved)',
+            actor: actorLabel
+          });
+          if (payload.recordPurchase && Number(payload.quantity) > 0) {
+            await recordPurchaseExpense(conn, {
+              targetType: 'asset',
+              sourceType: 'asset_purchase',
+              sourceId: movId || reqRow.id,
+              referenceKey: payload.referenceKey || `approval:${reqRow.id}`,
+              itemId: ins.insertId,
+              itemName: payload.name,
+              itemCategory: payload.category || '',
+              category: payload.expenseCategory,
+              quantity: Number(payload.quantity) || 0,
+              unitCost: costPerUnit,
+              totalCost: payload.purchaseCost,
+              unit: payload.unit || 'pcs',
+              supplier: payload.supplier || null,
+              purchaseDate: payload.purchaseDate,
+              notes: payload.notes,
+              actor: actorLabel
+            });
+          }
+        } else if (reqRow.action_type === 'asset_purchase') {
+          const [cur] = await conn.query('SELECT * FROM CateringAssets WHERE id=? FOR UPDATE', [reqRow.target_id]);
+          if (!cur.length) { await conn.rollback(); return res.status(404).json({ error: 'Target asset no longer exists.' }); }
+          const prevQty = Math.trunc(Number(cur[0].quantity) || 0);
+          const addQty = Math.max(0, Math.trunc(Number(payload.quantity) || 0));
+          const newQty = prevQty + addQty;
+          const unitCost = Number(payload.unit_cost) > 0 ? Number(payload.unit_cost) : Number(cur[0].cost_per_unit) || 0;
+          await conn.query('UPDATE CateringAssets SET quantity=?, cost_per_unit=? WHERE id=?', [newQty, unitCost, cur[0].id]);
+          const movId = await recordMovement(conn, {
+            itemType: 'asset', itemId: cur[0].id, itemName: cur[0].name,
+            changeQty: addQty, previousQty: prevQty, newQty,
+            reason: `Purchased (+${addQty} ${cur[0].unit || 'pcs'}) (Admin approved)`,
+            actor: actorLabel
+          });
+          await recordPurchaseExpense(conn, {
+            targetType: 'asset',
+            sourceType: 'asset_purchase',
+            sourceId: movId || reqRow.id,
+            referenceKey: payload.referenceKey || `approval:${reqRow.id}`,
+            itemId: cur[0].id,
+            itemName: cur[0].name,
+            category: payload.expenseCategory,
+            quantity: addQty,
+            unitCost,
+            totalCost: payload.purchaseCost,
+            unit: cur[0].unit || 'pcs',
+            supplier: payload.supplier || null,
+            purchaseDate: payload.purchaseDate,
+            notes: payload.notes,
+            actor: actorLabel
           });
         } else if (reqRow.action_type === 'asset_update') {
-          const [cur] = await conn.query('SELECT quantity, COALESCE(retail_price, 0) AS retail_price FROM CateringAssets WHERE id=? LIMIT 1', [reqRow.target_id]);
+          const [cur] = await conn.query('SELECT quantity, COALESCE(retail_price, 0) AS retail_price, COALESCE(cost_per_unit, 0) AS cost_per_unit FROM CateringAssets WHERE id=? LIMIT 1', [reqRow.target_id]);
           if (!cur.length) { await conn.rollback(); return res.status(404).json({ error: 'Target asset no longer exists.' }); }
           const prevQty = Math.trunc(Number(cur[0].quantity) || 0);
           const newQty = Math.trunc(Number(payload.quantity) || 0);
           const retailPrice = payload.retail_price !== undefined || payload.retailPrice !== undefined
             ? Math.max(0, Math.round((Number(payload.retail_price ?? payload.retailPrice) || 0) * 100) / 100)
             : Number(cur[0].retail_price) || 0;
-          await conn.query('UPDATE CateringAssets SET name=?, quantity=?, unit=?, retail_price=? WHERE id=?', [payload.name, newQty, payload.unit || 'pcs', retailPrice, reqRow.target_id]);
+          const costPerUnit = payload.cost_per_unit !== undefined || payload.costPerUnit !== undefined
+            ? Math.max(0, Math.round((Number(payload.cost_per_unit ?? payload.costPerUnit) || 0) * 100) / 100)
+            : Number(cur[0].cost_per_unit) || 0;
+          await conn.query('UPDATE CateringAssets SET name=?, quantity=?, unit=?, retail_price=?, cost_per_unit=? WHERE id=?', [payload.name, newQty, payload.unit || 'pcs', retailPrice, costPerUnit, reqRow.target_id]);
           if (newQty !== prevQty) {
             await recordMovement(conn, {
               itemType: 'asset', itemId: reqRow.target_id, itemName: payload.name,

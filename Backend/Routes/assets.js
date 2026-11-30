@@ -7,6 +7,7 @@ const canManage = [requireInternalUser, requirePermission('assets.manage')];
 
 router.get('/',    assetsCtrl.getAllAssets);
 router.post('/',   ...canManage, assetsCtrl.createAsset);
+router.post('/:id/purchase', ...canManage, assetsCtrl.purchaseAsset);
 router.post('/:id/damage', ...canManage, assetsCtrl.reportDamage);
 router.post('/:id/damage/resolve', ...canManage, assetsCtrl.resolveDamage);
 router.put('/:id', ...canManage, assetsCtrl.updateAsset);

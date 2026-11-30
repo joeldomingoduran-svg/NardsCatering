@@ -193,7 +193,13 @@ exports.setBookingAdvisory = async (req, res) => {
 exports.listExpenses = async (req, res) => {
   try {
     const [rows] = await pool.query(
-      'SELECT id, category, description, amount, expense_date, booking_id, created_by, created_at FROM catering_expenses ORDER BY expense_date DESC, id DESC'
+      `SELECT id, category, description, amount, expense_date, booking_id, created_by, created_at,
+              COALESCE(source_type, 'manual') AS source_type, source_id, reference_key,
+              item_type, item_id, item_name, quantity, unit_cost, unit, supplier,
+              COALESCE(status, 'active') AS status
+       FROM catering_expenses
+       WHERE COALESCE(status, 'active') <> 'deleted'
+       ORDER BY expense_date DESC, id DESC`
     );
     res.json(rows);
   } catch (err) {
@@ -209,14 +215,43 @@ exports.createExpense = async (req, res) => {
     const rawDate = String(req.body?.expenseDate || req.body?.expense_date || '').trim();
     const expenseDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
       ? rawDate
-      : new Date().toISOString().slice(0, 10);
+      : new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
     const bookingId = req.body?.bookingId ? Number(req.body.bookingId) : null;
     if (!description || !Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ error: 'Enter a valid expense description and amount greater than 0.' });
     }
+    const sourceType = String(req.body?.sourceType || 'manual').trim().slice(0, 30) || 'manual';
+    const referenceKey = req.body?.referenceKey ? String(req.body.referenceKey).trim().slice(0, 100) : null;
+    const itemType = req.body?.itemType ? String(req.body.itemType).trim().slice(0, 30) : null;
+    const itemId = req.body?.itemId ? Number(req.body.itemId) : null;
+    const itemName = req.body?.itemName ? String(req.body.itemName).trim().slice(0, 150) : null;
+    const quantity = req.body?.quantity != null && req.body.quantity !== '' ? Math.max(0, Number(req.body.quantity) || 0) : null;
+    const unitCost = req.body?.unitCost != null && req.body.unitCost !== '' ? Math.max(0, Math.round((Number(req.body.unitCost) || 0) * 100) / 100) : null;
+    const unit = req.body?.unit ? String(req.body.unit).trim().slice(0, 40) : null;
+    const supplier = req.body?.supplier ? String(req.body.supplier).trim().slice(0, 120) : null;
+
+    if (referenceKey) {
+      const [existing] = await pool.query('SELECT id FROM catering_expenses WHERE reference_key = ? LIMIT 1', [referenceKey]);
+      if (existing.length) {
+        await pool.query(
+          `UPDATE catering_expenses
+           SET category=?, description=?, amount=?, expense_date=?, booking_id=?, status='active',
+               item_type=COALESCE(?, item_type), item_id=COALESCE(?, item_id), item_name=COALESCE(?, item_name),
+               quantity=COALESCE(?, quantity), unit_cost=COALESCE(?, unit_cost), unit=COALESCE(?, unit), supplier=COALESCE(?, supplier)
+           WHERE id=?`,
+          [category, description, amount, expenseDate, Number.isInteger(bookingId) && bookingId > 0 ? bookingId : null,
+           itemType, itemId, itemName, quantity, unitCost, unit, supplier, existing[0].id]
+        );
+        return res.status(200).json({ id: existing[0].id, category, description, amount, expense_date: expenseDate, status: 'active' });
+      }
+    }
+
     const [result] = await pool.query(
-      'INSERT INTO catering_expenses (category, description, amount, expense_date, booking_id, created_by) VALUES (?, ?, ?, ?, ?, ?)',
-      [category, description, amount, expenseDate, Number.isInteger(bookingId) && bookingId > 0 ? bookingId : null, req.user?.username || 'Admin']
+      `INSERT INTO catering_expenses
+        (category, description, amount, expense_date, booking_id, created_by, source_type, reference_key, item_type, item_id, item_name, quantity, unit_cost, unit, supplier, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+      [category, description, amount, expenseDate, Number.isInteger(bookingId) && bookingId > 0 ? bookingId : null, req.user?.username || 'Admin',
+       sourceType, referenceKey, itemType, itemId, itemName, quantity, unitCost, unit, supplier]
     );
     res.status(201).json({
       id: result.insertId,
@@ -225,15 +260,160 @@ exports.createExpense = async (req, res) => {
       amount,
       expense_date: expenseDate,
       booking_id: Number.isInteger(bookingId) && bookingId > 0 ? bookingId : null,
-      created_by: req.user?.username || 'Admin'
+      created_by: req.user?.username || 'Admin',
+      source_type: sourceType,
+      status: 'active'
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 };
 
+exports.updateExpense = async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const [rows] = await pool.query('SELECT * FROM catering_expenses WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Expense entry not found.' });
+    const cur = rows[0];
+    if (String(cur.status || 'active') === 'cancelled') {
+      return res.status(400).json({ error: 'Cancelled purchase expenses cannot be edited.' });
+    }
+
+    const category = String(req.body?.category ?? cur.category).trim().slice(0, 60) || cur.category;
+    const description = String(req.body?.description ?? cur.description).trim().slice(0, 300);
+    const rawQty = req.body?.quantity !== undefined && req.body.quantity !== '' ? Number(req.body.quantity) : cur.quantity;
+    const quantity = rawQty != null ? Math.max(0, Number(rawQty) || 0) : null;
+    const rawUnitCost = req.body?.unitCost !== undefined && req.body.unitCost !== '' ? Number(req.body.unitCost) : cur.unit_cost;
+    const unitCost = rawUnitCost != null ? Math.max(0, Math.round((Number(rawUnitCost) || 0) * 100) / 100) : null;
+    let amount = req.body?.amount !== undefined && req.body.amount !== ''
+      ? Math.round((Number(req.body.amount) || 0) * 100) / 100
+      : Number(cur.amount) || 0;
+    if ((req.body?.amount === undefined || req.body.amount === '') && quantity > 0 && unitCost > 0) {
+      amount = Math.round(quantity * unitCost * 100) / 100;
+    }
+    const rawDate = String(req.body?.expenseDate || req.body?.expense_date || cur.expense_date || '').trim();
+    const expenseDate = /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : String(cur.expense_date).slice(0, 10);
+    const supplier = req.body?.supplier !== undefined ? (String(req.body.supplier || '').trim().slice(0, 120) || null) : cur.supplier;
+
+    if (!description || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: 'Enter a valid description and amount greater than 0.' });
+    }
+
+    await conn.beginTransaction();
+    await conn.query(
+      `UPDATE catering_expenses
+       SET category = ?, description = ?, amount = ?, expense_date = ?, quantity = ?, unit_cost = ?, supplier = ?
+       WHERE id = ?`,
+      [category, description, amount, expenseDate, quantity, unitCost, supplier, cur.id]
+    );
+
+    // Optional stock delta sync if caller explicitly requests adjusting item stock when quantity changes.
+    if (req.body?.adjustStock === true && cur.item_id && quantity != null && cur.quantity != null) {
+      const diff = Math.trunc(quantity) - Math.trunc(Number(cur.quantity) || 0);
+      if (diff !== 0) {
+        const table = cur.source_type === 'asset_purchase' ? 'CateringAssets' : 'Inventory';
+        const movType = cur.source_type === 'asset_purchase' ? 'asset' : 'ingredient';
+        const [itemRows] = await conn.query(`SELECT id, name, quantity FROM ${table} WHERE id = ? FOR UPDATE`, [cur.item_id]);
+        if (itemRows.length) {
+          const prevQty = Math.trunc(Number(itemRows[0].quantity) || 0);
+          const newQty = Math.max(0, prevQty + diff);
+          await conn.query(`UPDATE ${table} SET quantity = ? WHERE id = ?`, [newQty, itemRows[0].id]);
+          const { recordMovement } = require('../Model/stockMovements');
+          await recordMovement(conn, {
+            itemType: movType,
+            itemId: itemRows[0].id,
+            itemName: itemRows[0].name,
+            changeQty: newQty - prevQty,
+            previousQty: prevQty,
+            newQty,
+            reason: `Purchase #${cur.id} quantity edited (${cur.quantity} -> ${quantity})`,
+            actor: req.user?.username || 'Admin'
+          });
+        }
+      }
+    }
+
+    await conn.commit();
+    res.json({
+      id: cur.id,
+      category,
+      description,
+      amount,
+      expense_date: expenseDate,
+      quantity,
+      unit_cost: unitCost,
+      supplier,
+      status: cur.status || 'active',
+      message: 'Expense updated.'
+    });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    res.status(500).json({ error: err.message });
+  } finally {
+    conn.release();
+  }
+};
+
+exports.cancelExpense = async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const [rows] = await pool.query('SELECT * FROM catering_expenses WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Expense entry not found.' });
+    const cur = rows[0];
+    if (String(cur.status || 'active') === 'cancelled') {
+      return res.json({ message: 'Expense is already cancelled.', id: cur.id, status: 'cancelled' });
+    }
+
+    await conn.beginTransaction();
+    await conn.query("UPDATE catering_expenses SET status = 'cancelled' WHERE id = ?", [cur.id]);
+
+    // Revert purchased stock safely when requested or when cancelling an inventory/asset purchase.
+    const shouldRevert = req.body?.revertStock === true;
+    const revQty = Math.max(0, Math.trunc(Number(cur.quantity) || 0));
+    if (shouldRevert && revQty > 0 && cur.item_id && ['inventory_purchase', 'asset_purchase'].includes(cur.source_type)) {
+      const table = cur.source_type === 'asset_purchase' ? 'CateringAssets' : 'Inventory';
+      const movType = cur.source_type === 'asset_purchase' ? 'asset' : 'ingredient';
+      const [itemRows] = await conn.query(`SELECT id, name, quantity FROM ${table} WHERE id = ? FOR UPDATE`, [cur.item_id]);
+      if (itemRows.length) {
+        const prevQty = Math.trunc(Number(itemRows[0].quantity) || 0);
+        const deduct = Math.min(prevQty, revQty);
+        const newQty = Math.max(0, prevQty - deduct);
+        await conn.query(`UPDATE ${table} SET quantity = ? WHERE id = ?`, [newQty, itemRows[0].id]);
+        if (deduct > 0) {
+          const { recordMovement } = require('../Model/stockMovements');
+          await recordMovement(conn, {
+            itemType: movType,
+            itemId: itemRows[0].id,
+            itemName: itemRows[0].name,
+            changeQty: -deduct,
+            previousQty: prevQty,
+            newQty,
+            reason: `Cancelled purchase #${cur.id}`,
+            actor: req.user?.username || 'Admin'
+          });
+        }
+      }
+    }
+
+    await conn.commit();
+    res.json({ message: 'Purchase expense cancelled without altering other records.', id: cur.id, status: 'cancelled' });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    res.status(500).json({ error: err.message });
+  } finally {
+    conn.release();
+  }
+};
+
 exports.deleteExpense = async (req, res) => {
   try {
+    const [rows] = await pool.query('SELECT id, source_type FROM catering_expenses WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Expense entry not found.' });
+    // Soft-cancel auto-linked purchase records so historical reference keys stay traceable and never re-insert duplicates.
+    if (rows[0].source_type && rows[0].source_type !== 'manual') {
+      await pool.query("UPDATE catering_expenses SET status = 'cancelled' WHERE id = ?", [req.params.id]);
+      return res.json({ message: 'Purchase expense voided and excluded from Money Out.', status: 'cancelled' });
+    }
     const [result] = await pool.query('DELETE FROM catering_expenses WHERE id = ?', [req.params.id]);
     if (!result.affectedRows) return res.status(404).json({ error: 'Expense entry not found.' });
     res.json({ message: 'Expense deleted.' });

@@ -1,6 +1,30 @@
 const pool = require('../Model/db');
 const { notify } = require('../Model/notifications');
 const { recordMovement, createApprovalRequest } = require('../Model/stockMovements');
+let purchaseExpensesMod = null;
+try {
+  purchaseExpensesMod = require('../Model/purchaseExpenses');
+} catch (e) {
+  purchaseExpensesMod = {
+    roundMoney: (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0; },
+    normalizeIsoDate: (raw) => (/^\d{4}-\d{2}-\d{2}/.test(String(raw || '').trim()) ? String(raw).trim().slice(0, 10) : new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })),
+    resolveActualPurchaseAmount: ({ quantity = 0, unitCost = 0, totalCost = null } = {}) => {
+      const t = Number(totalCost) || 0;
+      return t > 0 ? Math.round(t * 100) / 100 : Math.max(0, Math.round((Number(quantity) || 0) * (Number(unitCost) || 0) * 100) / 100);
+    },
+    recordPurchaseExpense: async () => null
+  };
+}
+const {
+  roundMoney,
+  normalizeIsoDate,
+  resolveActualPurchaseAmount,
+  recordPurchaseExpense
+} = purchaseExpensesMod;
+
+function parseBoolFlag(v) {
+  return v === true || v === 1 || String(v || '').toLowerCase() === 'true' || String(v || '') === '1';
+}
 
 exports.getAllAssets = async (req, res) => {
   try {
@@ -23,14 +47,35 @@ exports.createAsset = async (req, res) => {
     const qty = Math.max(0, Math.trunc(Number(quantity) || 0));
     const cleanUnit = unit || 'pcs';
     const retailPrice = Math.max(0, Math.round((Number(req.body?.retail_price ?? req.body?.retailPrice) || 0) * 100) / 100);
+    const costPerUnit = roundMoney(req.body?.cost_per_unit ?? req.body?.costPerUnit ?? req.body?.unitCost);
+    const recordPurchase = parseBoolFlag(req.body?.recordPurchase ?? req.body?.record_purchase ?? req.body?.isPurchase);
+    const purchaseDate = normalizeIsoDate(req.body?.purchaseDate ?? req.body?.purchase_date ?? req.body?.expenseDate);
+    const expenseCategory = String(req.body?.expenseCategory ?? req.body?.expense_category ?? '').trim().slice(0, 60);
+    const supplier = req.body?.supplier ? String(req.body.supplier).trim().slice(0, 120) : null;
+    const notes = String(req.body?.notes ?? '').trim().slice(0, 120);
+    const referenceKey = req.body?.purchaseRef ? String(req.body.purchaseRef).trim().slice(0, 100) : '';
+    const actualTotal = recordPurchase
+      ? resolveActualPurchaseAmount({
+          quantity: qty,
+          unitCost: costPerUnit,
+          totalCost: req.body?.purchaseCost ?? req.body?.purchase_cost ?? req.body?.totalCost
+        })
+      : 0;
+    if (recordPurchase && qty > 0 && actualTotal <= 0) {
+      return res.status(400).json({ error: 'Enter the actual purchase unit cost or total cost greater than 0 (do not use retail replacement price).' });
+    }
+    const effectiveUnitCost = costPerUnit > 0 ? costPerUnit : (qty > 0 && actualTotal > 0 ? roundMoney(actualTotal / qty) : 0);
 
     if (req.user?.role === 'manager') {
       const requestId = await createApprovalRequest({
         actionType: 'asset_create',
         targetType: 'asset',
         itemName: name,
-        payload: { name, quantity: qty, unit: cleanUnit, retail_price: retailPrice },
-        summary: `Add catering asset "${name}" (${qty} ${cleanUnit}, ₱${retailPrice.toLocaleString('en-PH')} retail)`,
+        payload: {
+          name, quantity: qty, unit: cleanUnit, retail_price: retailPrice, cost_per_unit: effectiveUnitCost,
+          recordPurchase, purchaseCost: actualTotal, purchaseDate, expenseCategory, supplier, notes, referenceKey
+        },
+        summary: `Add catering asset "${name}" (${qty} ${cleanUnit}, ₱${retailPrice.toLocaleString('en-PH')} retail${recordPurchase && actualTotal > 0 ? ', Purchase ₱' + actualTotal.toLocaleString('en-PH') : ''})`,
         user: req.user
       });
       await notify('approval', 'Asset Approval Required', `${req.user.username} requested to add asset "${name}".`, ['admin'], 'assets');
@@ -38,22 +83,151 @@ exports.createAsset = async (req, res) => {
     }
 
     const [result] = await pool.query(
-      'INSERT INTO CateringAssets (name, quantity, unit, retail_price) VALUES (?, ?, ?, ?)',
-      [name, qty, cleanUnit, retailPrice]
+      'INSERT INTO CateringAssets (name, quantity, unit, retail_price, cost_per_unit) VALUES (?, ?, ?, ?, ?)',
+      [name, qty, cleanUnit, retailPrice, effectiveUnitCost]
     );
-    await recordMovement(pool, {
+    const movId = await recordMovement(pool, {
       itemType: 'asset',
       itemId: result.insertId,
       itemName: name,
       changeQty: qty,
       previousQty: 0,
       newQty: qty,
-      reason: 'Initial asset stock added',
+      reason: recordPurchase && actualTotal > 0 ? 'Purchased initial asset stock' : 'Initial asset stock added',
       actor: req.user?.username || 'system'
     });
-    res.status(201).json({ message: 'Asset created', assetId: result.insertId });
+    let expenseId = null;
+    if (recordPurchase && qty > 0 && actualTotal > 0) {
+      expenseId = await recordPurchaseExpense(pool, {
+        targetType: 'asset',
+        sourceType: 'asset_purchase',
+        sourceId: movId || result.insertId,
+        referenceKey: referenceKey || (movId ? `inv_mov:${movId}` : `ast_init:${result.insertId}`),
+        itemId: result.insertId,
+        itemName: name,
+        category: expenseCategory,
+        quantity: qty,
+        unitCost: effectiveUnitCost,
+        totalCost: actualTotal,
+        unit: cleanUnit,
+        supplier,
+        purchaseDate,
+        notes,
+        actor: req.user?.username || 'Admin'
+      });
+    }
+    res.status(201).json({ message: 'Asset created', assetId: result.insertId, expenseId });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+};
+
+exports.purchaseAsset = async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const qty = Math.trunc(Number(req.body?.quantity ?? 0));
+    if (!Number.isInteger(qty) || qty <= 0) {
+      return res.status(400).json({ error: 'Purchase quantity must be a whole number greater than 0.' });
+    }
+    const [curRows] = await pool.query('SELECT * FROM CateringAssets WHERE id=? LIMIT 1', [req.params.id]);
+    if (!curRows.length) return res.status(404).json({ error: 'Asset not found' });
+    const asset = curRows[0];
+
+    const rawUnitCost = req.body?.unitCost ?? req.body?.unit_cost ?? req.body?.cost_per_unit ?? req.body?.costPerUnit;
+    const unitCost = rawUnitCost !== undefined && rawUnitCost !== null && String(rawUnitCost).trim() !== ''
+      ? roundMoney(rawUnitCost)
+      : roundMoney(asset.cost_per_unit);
+    const actualTotal = resolveActualPurchaseAmount({
+      quantity: qty,
+      unitCost,
+      totalCost: req.body?.purchaseCost ?? req.body?.purchase_cost ?? req.body?.totalCost ?? req.body?.amount
+    });
+    if (actualTotal <= 0) {
+      return res.status(400).json({ error: 'Enter the actual purchase unit cost or total purchase cost greater than 0.' });
+    }
+    const effectiveUnitCost = unitCost > 0 ? unitCost : roundMoney(actualTotal / qty);
+    const purchaseDate = normalizeIsoDate(req.body?.purchaseDate ?? req.body?.purchase_date ?? req.body?.expenseDate);
+    const expenseCategory = String(req.body?.expenseCategory ?? req.body?.expense_category ?? '').trim().slice(0, 60);
+    const supplier = req.body?.supplier ? String(req.body.supplier).trim().slice(0, 120) : null;
+    const notes = String(req.body?.notes ?? '').trim().slice(0, 120);
+    const referenceKey = req.body?.purchaseRef ? String(req.body.purchaseRef).trim().slice(0, 100) : '';
+
+    if (req.user?.role === 'manager') {
+      const requestId = await createApprovalRequest({
+        actionType: 'asset_purchase',
+        targetType: 'asset',
+        targetId: asset.id,
+        itemName: asset.name,
+        payload: {
+          quantity: qty,
+          unit_cost: effectiveUnitCost,
+          purchaseCost: actualTotal,
+          purchaseDate,
+          expenseCategory,
+          supplier,
+          notes,
+          referenceKey,
+          recordPurchase: true
+        },
+        summary: `Purchase +${qty} ${asset.unit || 'pcs'} of "${asset.name}" (₱${actualTotal.toLocaleString('en-PH')})`,
+        user: req.user
+      });
+      await notify('approval', 'Asset Purchase Approval Required', `${req.user.username} requested purchase of ${qty} ${asset.unit || 'pcs'} "${asset.name}" (₱${actualTotal.toLocaleString('en-PH')}).`, ['admin'], 'assets');
+      return res.status(202).json({ pendingApproval: true, requestId, message: 'Asset purchase submitted for Administrator approval.' });
+    }
+
+    await conn.beginTransaction();
+    const [locked] = await conn.query('SELECT * FROM CateringAssets WHERE id=? FOR UPDATE', [req.params.id]);
+    if (!locked.length) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Asset not found' });
+    }
+    const prevQty = Math.trunc(Number(locked[0].quantity) || 0);
+    const newQty = prevQty + qty;
+    await conn.query(
+      'UPDATE CateringAssets SET quantity=?, cost_per_unit=? WHERE id=?',
+      [newQty, effectiveUnitCost > 0 ? effectiveUnitCost : locked[0].cost_per_unit, asset.id]
+    );
+    const movId = await recordMovement(conn, {
+      itemType: 'asset',
+      itemId: asset.id,
+      itemName: locked[0].name,
+      changeQty: qty,
+      previousQty: prevQty,
+      newQty,
+      reason: `Purchased (+${qty} ${locked[0].unit || 'pcs'} @ ₱${effectiveUnitCost.toLocaleString('en-PH')})${notes ? ' · ' + notes : ''}`,
+      actor: req.user?.username || 'system'
+    });
+    const expenseId = await recordPurchaseExpense(conn, {
+      targetType: 'asset',
+      sourceType: 'asset_purchase',
+      sourceId: movId || asset.id,
+      referenceKey: referenceKey || (movId ? `inv_mov:${movId}` : `ast_purch:${asset.id}:${Date.now()}`),
+      itemId: asset.id,
+      itemName: locked[0].name,
+      category: expenseCategory,
+      quantity: qty,
+      unitCost: effectiveUnitCost,
+      totalCost: actualTotal,
+      unit: locked[0].unit || 'pcs',
+      supplier,
+      purchaseDate,
+      notes,
+      actor: req.user?.username || 'Admin'
+    });
+    await conn.commit();
+    res.status(201).json({
+      message: `Purchased ${qty} ${locked[0].unit || 'pcs'} of ${locked[0].name} and recorded ₱${actualTotal.toLocaleString('en-PH')} in Money Out.`,
+      assetId: asset.id,
+      newQuantity: newQty,
+      expenseId,
+      expenseAmount: actualTotal
+    });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    res.status(500).json({ error: err.message });
+  } finally {
+    conn.release();
   }
 };
 
@@ -66,12 +240,16 @@ exports.updateAsset = async (req, res) => {
       [name, req.params.id]
     );
     if (existing.length) return res.status(409).json({ error: 'An asset with this name already exists' });
-    const [prevRows] = await pool.query('SELECT quantity FROM CateringAssets WHERE id=? LIMIT 1', [req.params.id]);
+    const [prevRows] = await pool.query('SELECT quantity, COALESCE(cost_per_unit, 0) AS cost_per_unit FROM CateringAssets WHERE id=? LIMIT 1', [req.params.id]);
     if (!prevRows.length) return res.status(404).json({ error: 'Asset not found' });
     const prevQty = Math.trunc(Number(prevRows[0].quantity) || 0);
     const newQty = Math.max(0, Math.trunc(Number(quantity) || 0));
     const cleanUnit = unit || 'pcs';
     const retailPrice = Math.max(0, Math.round((Number(req.body?.retail_price ?? req.body?.retailPrice) || 0) * 100) / 100);
+    const hasCost = req.body?.cost_per_unit !== undefined || req.body?.costPerUnit !== undefined;
+    const costPerUnit = hasCost
+      ? roundMoney(req.body?.cost_per_unit ?? req.body?.costPerUnit)
+      : Number(prevRows[0].cost_per_unit) || 0;
 
     if (req.user?.role === 'manager') {
       const requestId = await createApprovalRequest({
@@ -79,7 +257,7 @@ exports.updateAsset = async (req, res) => {
         targetType: 'asset',
         targetId: Number(req.params.id),
         itemName: name,
-        payload: { name, quantity: newQty, unit: cleanUnit, retail_price: retailPrice, reason: req.body.reason || '' },
+        payload: { name, quantity: newQty, unit: cleanUnit, retail_price: retailPrice, cost_per_unit: costPerUnit, reason: req.body.reason || '' },
         summary: `Update asset "${name}" (${prevQty} -> ${newQty} ${cleanUnit}, ₱${retailPrice.toLocaleString('en-PH')} retail)`,
         user: req.user
       });
@@ -88,8 +266,8 @@ exports.updateAsset = async (req, res) => {
     }
 
     const [result] = await pool.query(
-      'UPDATE CateringAssets SET name=?, quantity=?, unit=?, retail_price=? WHERE id=?',
-      [name, newQty, cleanUnit, retailPrice, req.params.id]
+      'UPDATE CateringAssets SET name=?, quantity=?, unit=?, retail_price=?, cost_per_unit=? WHERE id=?',
+      [name, newQty, cleanUnit, retailPrice, costPerUnit, req.params.id]
     );
     if (!result.affectedRows) return res.status(404).json({ error: 'Asset not found' });
     if (newQty !== prevQty) {
@@ -101,7 +279,7 @@ exports.updateAsset = async (req, res) => {
         changeQty: diff,
         previousQty: prevQty,
         newQty,
-        reason: req.body.reason || (diff > 0 ? `Asset stock added (+${diff})` : `Asset adjustment (${diff})`),
+        reason: req.body.reason || (diff > 0 ? `Manual asset adjustment (+${diff})` : `Asset adjustment (${diff})`),
         actor: req.user?.username || 'system'
       });
     }

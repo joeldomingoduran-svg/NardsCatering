@@ -136,11 +136,29 @@ function computeInventoryCostLookup() {
   return map;
 }
 
+function isPurchaseMovementFallback(mv) {
+  const qty = Number(mv && mv.change_qty) || 0;
+  const itemType = String(mv && mv.item_type || '').toLowerCase();
+  if (qty <= 0 || (itemType !== 'inventory' && itemType !== 'ingredient' && itemType !== 'asset')) return false;
+  const reason = String(mv && mv.reason || '').trim();
+  if (!reason) return false;
+  if (/(seed|initial|restored|booking|adjust|correction|opening|transfer|repair|dispose|damag)/i.test(reason)) return false;
+  return /^(purchased\b|restock)/i.test(reason);
+}
+
 function collectMoneyOutEntries(dateInRange) {
   const entries = [];
   const costLookup = computeInventoryCostLookup();
+  const coveredRefKeys = new Set();
+  const coveredSourceIds = new Set();
 
   salesExpensesCache.forEach(exp => {
+    if (exp.reference_key) coveredRefKeys.add(String(exp.reference_key));
+    if (exp.source_id != null && (exp.source_type === 'inventory_purchase' || exp.source_type === 'asset_purchase')) {
+      coveredSourceIds.add(String(exp.source_id));
+    }
+    const status = String(exp.status || 'active').toLowerCase();
+    if (status === 'cancelled' || status === 'deleted') return;
     const d = String(exp.expenseDate || exp.expense_date || exp.createdAt || '').slice(0, 10);
     if (!dateInRange(d)) return;
     entries.push({
@@ -149,15 +167,20 @@ function collectMoneyOutEntries(dateInRange) {
       category: exp.category || 'Other Business Expense',
       description: exp.description || '',
       amount: Math.max(0, Number(exp.amount) || 0),
-      source: 'expense',
+      source: exp.source_type || 'manual',
+      itemName: exp.item_name || '',
+      quantity: exp.quantity != null ? Number(exp.quantity) : null,
+      unitCost: exp.unit_cost != null ? Number(exp.unit_cost) : null,
+      supplier: exp.supplier || '',
+      editable: true,
       deletable: true
     });
   });
 
   salesMovementsCache.forEach(mv => {
+    if (coveredRefKeys.has('inv_mov:' + mv.id) || coveredSourceIds.has(String(mv.id))) return;
+    if (!isPurchaseMovementFallback(mv)) return;
     const qty = Number(mv.change_qty) || 0;
-    const itemType = String(mv.item_type || '').toLowerCase();
-    if (qty <= 0 || (itemType !== 'inventory' && itemType !== 'ingredient')) return;
     const d = String(mv.created_at || mv.createdAt || '').slice(0, 10);
     if (!dateInRange(d)) return;
     const unitCost = costLookup.get(String(mv.item_id)) ?? costLookup.get('name:' + String(mv.item_name || '').toLowerCase()) ?? 0;
@@ -170,6 +193,7 @@ function collectMoneyOutEntries(dateInRange) {
       description: `${mv.item_name || 'Ingredient'} (+${qty} restocked${mv.reason ? ' · ' + mv.reason : ''})`,
       amount: totalCost,
       source: 'inventory_restock',
+      editable: false,
       deletable: false
     });
   });
@@ -474,11 +498,13 @@ function renderSalesAnalytics() {
   const expTbody = document.getElementById('sales-expenses-tbody');
   if (expTbody) {
     expTbody.innerHTML = outEntries.length
-      ? outEntries.slice(0, 12).map(e => `<tr>
+      ? outEntries.slice(0, 20).map(e => `<tr>
           <td>${auditEscape(e.date)}</td>
           <td><strong>${auditEscape(e.category)}</strong><br><small style="color:var(--text-muted)">${auditEscape(e.description || '—')}</small></td>
           <td><strong style="color:#b42318">-${fmtMoney(e.amount)}</strong></td>
-          <td>${e.deletable ? `<button type="button" class="btn btn-outline btn-sm" onclick="deleteExpense(${Number(e.id)})" title="Delete expense">✕</button>` : '<small style="color:var(--text-muted)">Auto</small>'}</td>
+          <td style="white-space:nowrap">${e.deletable
+            ? `${e.editable ? `<button type="button" class="btn btn-outline btn-sm" onclick="openExpenseModal(${Number(e.id)})" title="Edit expense">Edit</button> ` : ''}<button type="button" class="btn btn-outline btn-sm" onclick="deleteExpense(${Number(e.id)}, '${auditEscape(e.source || 'manual')}')" title="${e.source && e.source !== 'manual' ? 'Cancel purchase expense' : 'Delete expense'}">✕</button>`
+            : '<small style="color:var(--text-muted)">Auto</small>'}</td>
         </tr>`).join('')
       : '<tr><td colspan="4" style="color:var(--text-muted)">No recorded expenses or stock purchases for this period.</td></tr>';
   }
@@ -507,13 +533,35 @@ function renderSalesAnalytics() {
     : '<tr><td colspan="3">No sales recorded for this period.</td></tr>';
 }
 
-function openExpenseModal() {
+let editingExpenseId = null;
+
+function openExpenseModal(expenseId) {
+  editingExpenseId = Number(expenseId) > 0 ? Number(expenseId) : null;
+  const existing = editingExpenseId
+    ? salesExpensesCache.find(x => Number(x.id) === editingExpenseId)
+    : null;
+  const catEl = document.getElementById('exp-cat');
   const descEl = document.getElementById('exp-desc');
   const amtEl = document.getElementById('exp-amount');
   const dateEl = document.getElementById('exp-date');
-  if (descEl) descEl.value = '';
-  if (amtEl) amtEl.value = '';
-  if (dateEl) dateEl.value = salesIso(new Date());
+  if (existing) {
+    if (catEl) {
+      if (![...catEl.options].some(o => o.value === existing.category)) {
+        const opt = document.createElement('option');
+        opt.value = existing.category;
+        opt.textContent = existing.category;
+        catEl.appendChild(opt);
+      }
+      catEl.value = existing.category || 'Other Business Expense';
+    }
+    if (descEl) descEl.value = existing.description || '';
+    if (amtEl) amtEl.value = existing.amount != null ? String(existing.amount) : '';
+    if (dateEl) dateEl.value = String(existing.expense_date || existing.expenseDate || salesIso(new Date())).slice(0, 10);
+  } else {
+    if (descEl) descEl.value = '';
+    if (amtEl) amtEl.value = '';
+    if (dateEl) dateEl.value = salesIso(new Date());
+  }
   if (typeof openModal === 'function') openModal('expense-modal');
 }
 
@@ -527,30 +575,46 @@ async function saveExpense() {
     return;
   }
   const apiBase = typeof API !== 'undefined' ? API : '';
+  const url = editingExpenseId
+    ? `${apiBase}/settings/expenses/${editingExpenseId}`
+    : `${apiBase}/settings/expenses`;
+  const method = editingExpenseId ? 'PUT' : 'POST';
   try {
-    const res = await fetch(`${apiBase}/settings/expenses`, {
-      method: 'POST',
+    const res = await fetch(url, {
+      method,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ category, description, amount, expenseDate })
     });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(out.error || 'Failed to save expense');
+    editingExpenseId = null;
     if (typeof closeModal === 'function') closeModal('expense-modal');
-    if (typeof notify === 'function') notify('Business Money Out recorded!', '✅');
+    if (typeof notify === 'function') notify(method === 'PUT' ? 'Money Out updated!' : 'Business Money Out recorded!', '✅');
     await refreshSalesFinancialData(true);
   } catch (e) {
     if (typeof notify === 'function') notify(e.message || 'Could not save expense.', '❌');
   }
 }
 
-async function deleteExpense(id) {
+async function deleteExpense(id, sourceType) {
   if (!id || typeof fetch !== 'function') return;
-  if (typeof confirm === 'function' && !confirm('Delete this Money Out entry?')) return;
+  const isPurchase = sourceType && sourceType !== 'manual';
+  const msg = isPurchase
+    ? 'Cancel this inventory purchase Money Out record? (Stock remains untouched unless adjusted in Inventory.)'
+    : 'Delete this Money Out entry?';
+  if (typeof confirm === 'function' && !confirm(msg)) return;
   const apiBase = typeof API !== 'undefined' ? API : '';
   try {
-    const res = await fetch(`${apiBase}/settings/expenses/${Number(id)}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Delete failed');
-    if (typeof notify === 'function') notify('Expense removed.', '🗑️');
+    const res = isPurchase
+      ? await fetch(`${apiBase}/settings/expenses/${Number(id)}/cancel`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ revertStock: false })
+        })
+      : await fetch(`${apiBase}/settings/expenses/${Number(id)}`, { method: 'DELETE' });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.error || 'Action failed');
+    if (typeof notify === 'function') notify(isPurchase ? 'Purchase expense cancelled.' : 'Expense removed.', '🗑️');
     await refreshSalesFinancialData(true);
   } catch (e) {
     if (typeof notify === 'function') notify(e.message || 'Could not delete expense.', '❌');

@@ -4,8 +4,8 @@ async function recordMovement(connOrPool, entry) {
   try {
     const db = connOrPool || pool;
     const changeQty = Math.trunc(Number(entry.changeQty) || 0);
-    if (!changeQty && !entry.force) return;
-    await db.query(
+    if (!changeQty && !entry.force) return null;
+    const [result] = await db.query(
       `INSERT INTO inventory_movements
         (item_type, item_id, item_name, change_qty, previous_qty, new_qty, reason, reference_booking_id, actor)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -21,8 +21,10 @@ async function recordMovement(connOrPool, entry) {
         entry.actor ? String(entry.actor).slice(0, 80) : null
       ]
     );
+    return result?.insertId || null;
   } catch (err) {
     // Movement logging should never block primary operations or stripped unit tests.
+    return null;
   }
 }
 

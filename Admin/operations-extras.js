@@ -581,7 +581,7 @@
       if (activeSec) {
         const theadRow = activeSec.querySelector('thead tr');
         if (theadRow) {
-          theadRow.innerHTML = '<th>Asset Name</th><th>Usable Qty</th><th>Damaged Qty</th><th>Unit</th><th>Actions</th>';
+          theadRow.innerHTML = '<th>Asset Name</th><th>Usable Qty</th><th>Damaged Qty</th><th>Unit</th><th>Retail Price</th><th>Actions</th>';
         }
       }
 
@@ -781,6 +781,7 @@
       if (typeof window.renderAssets === 'function') window.renderAssets();
       if (typeof window.renderMenuCards === 'function') window.renderMenuCards();
       if (typeof window.renderDishes === 'function') window.renderDishes();
+      if (typeof window.refreshSalesFinancialData === 'function') window.refreshSalesFinancialData(true);
       const af = document.getElementById('inv-app-status-filter');
       loadApprovalsList(af ? af.value : 'pending');
     } catch (e) {
@@ -896,6 +897,98 @@
       }
       if (typeof window.renderAssets === 'function') await window.renderAssets();
       if (window.notify) window.notify(out.message || 'Damage recorded.', '✅');
+    } catch (e) {
+      if (window.notify) window.notify('Could not reach the server.', '❌');
+    }
+  };
+
+  window.openAssetPurchaseModal = async function (assetId) {
+    const assets = Array.isArray(window.assetsList) ? window.assetsList : [];
+    const asset = assets.find(function (a) { return Number(a.id) === Number(assetId); });
+    if (!asset || !window.Swal) return;
+    const isEquip = /\b(chafing|warmer|burner|tent|canopy|pavilion|sound|speaker|mic|cooler|dispenser|fountain|spotlight|light|stove|oven|freezer|fridge|equipment)\b/i.test(String(asset.name || ''));
+    const defCat = isEquip ? 'Equipment' : 'Assets';
+    const defUnitCost = Math.max(0, Number(asset.cost_per_unit) || 0);
+    const todayStr = manilaTodayStr();
+    const res = await window.Swal.fire({
+      title: 'Record Asset / Equipment Purchase',
+      width: 470,
+      html:
+        '<div style="text-align:left">' +
+          '<p style="font-size:13px;color:#666;margin:0 0 10px"><strong>' + esc(asset.name) + '</strong> (Current usable: ' + asset.quantity + ' ' + esc(asset.unit || 'pcs') + ')</p>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+            '<div><label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Quantity Purchased *</label>' +
+            '<input id="swal-astp-qty" type="number" min="1" step="1" value="1" style="width:100%;padding:8px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box"></div>' +
+            '<div><label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Unit Purchase Cost (&#8369;)</label>' +
+            '<input id="swal-astp-ucost" type="number" min="0" step="0.01" value="' + (defUnitCost || '') + '" placeholder="Actual unit cost" style="width:100%;padding:8px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box"></div>' +
+            '<div><label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Total Purchase Cost (&#8369;) *</label>' +
+            '<input id="swal-astp-total" type="number" min="0.01" step="0.01" value="' + (defUnitCost || '') + '" placeholder="Actual amount spent" style="width:100%;padding:8px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box"></div>' +
+            '<div><label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Purchase Date *</label>' +
+            '<input id="swal-astp-date" type="date" value="' + todayStr + '" style="width:100%;padding:8px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box"></div>' +
+            '<div><label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Money Out Category</label>' +
+            '<select id="swal-astp-cat" style="width:100%;padding:8px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box">' +
+              '<option value="Assets"' + (defCat === 'Assets' ? ' selected' : '') + '>Assets</option>' +
+              '<option value="Equipment"' + (defCat === 'Equipment' ? ' selected' : '') + '>Equipment</option>' +
+              '<option value="Supplies">Supplies</option>' +
+            '</select></div>' +
+            '<div><label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Supplier (optional)</label>' +
+            '<input id="swal-astp-sup" type="text" maxlength="120" placeholder="Store / Supplier" style="width:100%;padding:8px;border:1px solid #d5cfc6;border-radius:8px;box-sizing:border-box"></div>' +
+          '</div>' +
+          '<p style="font-size:11.5px;color:#706454;margin:10px 0 0">Automatically records the actual purchase amount in Sales Analytics &rarr; Money Out without using replacement retail price.</p>' +
+        '</div>',
+      showCancelButton: true,
+      confirmButtonText: 'Record Purchase & Add Stock',
+      confirmButtonColor: '#2d7a3a',
+      didOpen: function () {
+        const qEl = document.getElementById('swal-astp-qty');
+        const uEl = document.getElementById('swal-astp-ucost');
+        const tEl = document.getElementById('swal-astp-total');
+        const syncTotal = function () {
+          const q = Number(qEl?.value || 0);
+          const u = Number(uEl?.value || 0);
+          if (q > 0 && u > 0 && tEl) tEl.value = String(Math.round(q * u * 100) / 100);
+        };
+        if (qEl) qEl.addEventListener('input', syncTotal);
+        if (uEl) uEl.addEventListener('input', syncTotal);
+      },
+      preConfirm: function () {
+        const q = parseInt(document.getElementById('swal-astp-qty')?.value, 10);
+        const u = parseFloat(document.getElementById('swal-astp-ucost')?.value || '0') || 0;
+        const tot = parseFloat(document.getElementById('swal-astp-total')?.value || '0') || 0;
+        const dt = document.getElementById('swal-astp-date')?.value || todayStr;
+        const cat = document.getElementById('swal-astp-cat')?.value || defCat;
+        const sup = document.getElementById('swal-astp-sup')?.value?.trim() || '';
+        if (!Number.isInteger(q) || q <= 0) {
+          window.Swal.showValidationMessage('Enter a whole number quantity greater than 0.');
+          return false;
+        }
+        if (tot <= 0 && u <= 0) {
+          window.Swal.showValidationMessage('Enter the actual unit purchase cost or total purchase cost greater than 0.');
+          return false;
+        }
+        return { quantity: q, unitCost: u, purchaseCost: tot > 0 ? tot : Math.round(q * u * 100) / 100, purchaseDate: dt, expenseCategory: cat, supplier: sup };
+      }
+    });
+    if (!res.isConfirmed || !res.value) return;
+    try {
+      const r = await fetch(apiBase() + '/assets/' + Number(assetId) + '/purchase', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(res.value)
+      });
+      const out = await r.json().catch(function () { return {}; });
+      if (!r.ok) {
+        if (window.notify) window.notify(out.error || 'Could not record asset purchase.', '❌');
+        return;
+      }
+      if (r.status === 202 || out.pendingApproval) {
+        if (window.loadApprovalsList) window.loadApprovalsList();
+        if (window.notify) window.notify(out.message || 'Purchase submitted for Administrator approval.', '⏳');
+        return;
+      }
+      if (typeof window.renderAssets === 'function') await window.renderAssets();
+      if (typeof window.refreshSalesFinancialData === 'function') await window.refreshSalesFinancialData(true);
+      if (window.notify) window.notify(out.message || 'Asset purchase & Money Out recorded!', '✅');
     } catch (e) {
       if (window.notify) window.notify('Could not reach the server.', '❌');
     }
@@ -1358,6 +1451,7 @@
             '<td>' + esc(a.unit || 'pcs') + '</td>' +
             '<td><strong>' + esc(money(retail)) + '</strong></td>' +
             '<td><div class="ops-actions">' +
+              '<button class="btn btn-success btn-sm" onclick="openAssetPurchaseModal(' + a.id + ')">+ Purchase</button>' +
               '<button class="btn btn-outline btn-sm" onclick="openAssetModal(' + a.id + ')">Edit</button>' +
               (Number(a.quantity) > 0 ? '<button class="btn btn-outline btn-sm" style="color:#b42318;border-color:#f3c6c3" onclick="openDamageAssetModal(' + a.id + ')">Report Damage</button>' : '') +
               '<button class="btn btn-danger btn-sm" onclick="deleteAsset(' + a.id + ')">Archive</button>' +
