@@ -1583,9 +1583,8 @@
           const realIdx = invList.indexOf(i);
           const s = typeof window.stockStatus === 'function' ? window.stockStatus(i) : { label: 'OK', cls: 'badge-success', fillCls: 'fill-success', pct: 100 };
           const ex = window.getExpiryInfo(i);
-          const expPill = ex.cls
-            ? '<span class="badge ' + ex.cls + '" style="cursor:pointer" title="Click to inspect FEFO batch lots &amp; expiry losses" onclick="window.openInventoryBatchesModal(' + realIdx + ')">' + esc(ex.label) + '</span>'
-            : '<span class="badge" style="cursor:pointer;' + (ex.style || '') + '" title="Click to inspect FEFO batch lots" onclick="window.openInventoryBatchesModal(' + realIdx + ')">' + esc(ex.label) + '</span>';
+          const expColor = ex.key === 'expired' ? '#b42318' : ex.key === 'soon' ? '#b45309' : ex.key === 'fresh' ? '#15803d' : '#57534e';
+          const expText = '<span style="color:' + expColor + ';font-weight:' + (ex.key === 'none' ? '400' : '600') + '">' + esc(ex.label) + '</span>';
           const expDateLine = i.isPerishable && i.expiryDate ? '<br><small style="color:var(--text-muted)">Exp: ' + esc(i.expiryDate) + '</small>' : '';
           const itemLossData = window.computeExpiredInventoryLosses([i]);
           const expLossLine = itemLossData.totalLossAmount > 0
@@ -1611,7 +1610,7 @@
             '<td><strong>' + esc(i.name) + '</strong><br><small style="color:var(--text-muted)">' + metaLine + '</small></td>' +
             '<td><strong>' + esc(i.stock) + '</strong> ' + esc(i.unit || '') + '</td>' +
             '<td>' + esc(i.min) + ' / ' + esc(i.good) + '</td>' +
-            '<td>' + expPill + expDateLine + expLossLine + lotsLine + '</td>' +
+            '<td>' + expText + expDateLine + expLossLine + lotsLine + '</td>' +
             '<td style="min-width:110px"><div style="font-size:12px;color:var(--text-muted)">' + Math.round(s.pct) + '%</div><div class="progress-bar"><div class="progress-fill ' + s.fillCls + '" style="width:' + s.pct + '%"></div></div></td>' +
             '<td>' + (arch ? '<span class="badge badge-warning">Archived</span>' : '<span class="badge ' + s.cls + '">' + esc(s.label) + '</span>') + '</td>' +
             '<td style="font-size:12px;color:var(--text-muted)">' + esc(arch ? (i.archivedAt || i.updated || '-') : (i.updated || '-')) + '</td>' +

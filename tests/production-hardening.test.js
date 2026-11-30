@@ -816,17 +816,29 @@ test('Manager confirmation unlocks Admin Accept/Decline and Admin decision is vi
     }
   });
 
-  // 1. Admin cannot accept or decline before Manager confirms
-  const prematureRes = makeRes();
+  // 1. Admin CAN confirm a Pending booking directly with NO additional approval required
+  const directAdminRes = makeRes();
   await ctrl.updateBookingStatus({
     params: { id: 88 },
     user: { role: 'admin', username: 'admin_boss' },
     body: { status: 'confirmed', adminDecision: 'accepted' }
-  }, prematureRes);
-  assert.equal(prematureRes.statusCode, 400);
-  assert.match(prematureRes.payload.error, /Manager must confirm/i);
+  }, directAdminRes);
+  assert.equal(directAdminRes.statusCode, 200);
+  assert.equal(directAdminRes.payload.inventoryDeducted, true);
+  assert.equal(directAdminRes.payload.managerConfirmed, true);
+  assert.equal(directAdminRes.payload.adminDecision, 'accepted');
+  assert.equal(directAdminRes.payload.adminDecisionBy, 'admin_boss');
+  assert.equal(state.stock, 15);
 
-  // 2. Manager confirms booking -> stock deducted, managerConfirmed=true, adminDecision='pending'
+  // Reset to pending for Manager-first -> Admin Approval test
+  state.status = 'pending';
+  state.manager_confirmed = 0;
+  state.manager_confirmed_by = null;
+  state.admin_decision = 'pending';
+  state.admin_decision_by = null;
+  state.stock = 20;
+
+  // 2. Manager confirms booking -> stock deducted, managerConfirmed=true, adminDecision='pending' (needs Admin approval)
   const mgrRes = makeRes();
   await ctrl.updateBookingStatus({
     params: { id: 88 },
@@ -868,10 +880,10 @@ test('Manager confirmation unlocks Admin Accept/Decline and Admin decision is vi
   assert.equal(admDeclineRes.payload.adminDecision, 'declined');
   assert.equal(state.stock, 20);
 
-  // 5. Verify UI gating on Admin and Admin status badges on Manager
+  // 5. Verify Admin shows Accept/Decline on Pending OR Manager-confirmed; Manager shows Admin approval status
   const adminHtml = read('Admin/Admin.html');
-  assert.match(adminHtml, /b\.managerConfirmed && b\.status === 'Confirmed' && String\(b\.adminDecision \|\| 'pending'\)\.toLowerCase\(\) === 'pending'/);
-  assert.match(adminHtml, /Awaiting Manager/);
+  assert.match(adminHtml, /b\.status === 'Pending' \|\| \(b\.managerConfirmed && b\.status === 'Confirmed'/);
+  assert.match(adminHtml, /Pending — Admin Can Confirm Directly/);
   assert.match(adminHtml, /Admin: Accepted/);
 
   const managerHtml = read('Manager/Manager.html');
@@ -879,4 +891,100 @@ test('Manager confirmation unlocks Admin Accept/Decline and Admin decision is vi
   assert.match(managerHtml, /Awaiting Admin/);
   assert.match(managerHtml, /Admin: Declined/);
   assert.match(managerHtml, /Accepted by Admin/);
+});
+
+test('Sales Monitoring renders Money Losses; Perishable/Expiry is plain text; Completed bookings sync to Client Records', () => {
+  // 1. Inventory Perishable / Expiry uses plain text (no clickable badge), keeping FEFO Lots button clickable
+  const opsCode = read('Admin/operations-extras.js');
+  assert.doesNotMatch(opsCode, /const expPill\s*=/);
+  assert.match(opsCode, /const expText\s*=\s*'<span style="color:'/);
+  assert.match(opsCode, /onclick="window\.openInventoryBatchesModal\(/);
+
+  // 2. Sales Monitoring displays Money Losses (expired inventory + disposed movements + unpaid damage)
+  const domMap = new Map();
+  const makeEl = (id) => {
+    const el = {
+      id, value: '', textContent: '', innerHTML: '', style: {}, className: '',
+      _children: [], parentElement: null,
+      appendChild(c) { this._children.push(c); if (c.id === 'sales-damage-sub') this._sub = c; },
+      querySelector(sel) { return sel === '#sales-damage-sub' ? this._sub || null : null; },
+      querySelectorAll() { return []; }
+    };
+    domMap.set(id, el);
+    return el;
+  };
+  ['sales-period', 'sales-year', 'sales-week', 'sales-range', 'sales-total', 'sales-money-out',
+   'sales-money-losses', 'sales-money-losses-sub', 'sales-money-losses-badge', 'sales-net-after-losses',
+   'sales-profit', 'sales-bookings', 'sales-avg', 'sales-best-label', 'sales-best', 'sales-title-rev',
+   'sales-title-count', 'sales-month-chart', 'sales-count-chart', 'sales-money-in-sources',
+   'sales-money-out-sources', 'sales-money-losses-sources', 'sales-money-losses-tbody',
+   'sales-expenses-tbody', 'sales-by-status', 'sales-by-type'].forEach(makeEl);
+  domMap.get('sales-period').value = 'monthly';
+  domMap.get('sales-year').value = '2026';
+
+  const sCtx = {
+    document: { getElementById: (id) => domMap.get(id) || makeEl(id), createElement: () => makeEl('dyn') },
+    window: {
+      _salesExpensesCache: [],
+      _salesMovementsCache: [
+        { id: 91, item_type: 'ingredient', item_id: 2, item_name: 'Shrimp', change_qty: -3, reason: 'Expired FEFO lot disposed', created_at: '2026-06-10' }
+      ],
+      computeExpiredInventoryLosses: () => ({
+        totalLossAmount: 900,
+        totalExpiredUnits: 5,
+        expiredItemCount: 1,
+        details: [{ name: 'Chicken Breast', unit: 'kg', expiredQty: 5, lossAmount: 900, expiryDate: '2026-06-01' }]
+      })
+    },
+    data: {
+      bookings: [
+        { id: 'DB-10', status: 'Completed', date: '2026-06-15', client: 'Elena Cruz', amount: 20000, transportFee: 500, addCost: 0, addGuests: 0, damageFee: 400, damageFeePaid: false }
+      ],
+      inventory: [
+        { id: 2, name: 'Shrimp', costPerUnit: 300, unit: 'kg', stock: 10 }
+      ]
+    },
+    fmtMoney: (n) => '₱' + Number(n || 0).toLocaleString('en-PH'),
+    auditEscape: (s) => String(s || ''),
+    API: 'http://localhost',
+    openModal() {}, closeModal() {}, notify() {},
+    Date, Math, Number, String, Array, Object, Set, Map, JSON
+  };
+  sCtx.window.document = sCtx.document;
+  sCtx.globalThis = sCtx;
+  vm.runInNewContext(read('Admin/sales-analytics.js'), sCtx);
+  sCtx.renderSalesAnalytics();
+
+  // Expired inventory (900) + disposed Shrimp (3 * 300 = 900) + unpaid damage (400) = 2,200
+  assert.equal(domMap.get('sales-money-losses').textContent, '₱2,200');
+  assert.match(domMap.get('sales-money-losses-tbody').innerHTML, /Expired Perishable Stock/);
+  assert.match(domMap.get('sales-money-losses-tbody').innerHTML, /Disposed \/ Spoiled Stock/);
+  assert.match(domMap.get('sales-money-losses-tbody').innerHTML, /Unpaid Damage Losses/);
+  assert.match(domMap.get('sales-net-after-losses').textContent, /17,800/);
+
+  // 3. Completed bookings automatically sync into Client Records in Admin, Manager, and Staff
+  for (const portal of ['Admin/Admin.html', 'Manager/Manager.html', 'Staff/Staff.html']) {
+    const html = read(portal);
+    const fnStart = html.indexOf('function syncCompletedBookingsToClients()');
+    assert.ok(fnStart >= 0, `${portal} must define syncCompletedBookingsToClients`);
+    const fnEnd = html.indexOf('function renderClients()', fnStart);
+    const fnCode = html.slice(fnStart, fnEnd);
+    const cCtx = {
+      data: {
+        clients: [],
+        bookings: [
+          { id: 'DB-77', client: 'Marco Reyes', email: 'marco@example.com', phone: '09171234567', venue: 'Manila Hotel', status: 'Completed', archived: false },
+          { id: 'DB-78', client: 'Pending Only', email: 'pending@example.com', phone: '09170000000', venue: 'QC', status: 'Pending', archived: false }
+        ]
+      },
+      uid: (p) => `${p}-1`,
+      String, Array, Boolean
+    };
+    vm.runInNewContext(fnCode, cCtx);
+    const changed = cCtx.syncCompletedBookingsToClients();
+    assert.equal(changed, true);
+    assert.equal(cCtx.data.clients.length, 1);
+    assert.equal(cCtx.data.clients[0].name, 'Marco Reyes');
+    assert.equal(cCtx.data.clients[0].email, 'marco@example.com');
+  }
 });

@@ -1427,12 +1427,7 @@ exports.updateBookingStatus = async (req, res) => {
     const requestedAdminDecision = typeof req.body.adminDecision === 'string'
       ? req.body.adminDecision.trim().toLowerCase()
       : '';
-    const alreadyManagerConfirmed = Number(booking.manager_confirmed) === 1 || String(booking.status || '').toLowerCase() === 'confirmed';
 
-    if (actorRole === 'admin' && !alreadyManagerConfirmed && (status === 'confirmed' || status === 'cancelled' || requestedAdminDecision === 'accepted' || requestedAdminDecision === 'declined')) {
-      await conn.rollback();
-      return res.status(400).json({ error: 'Manager must confirm this booking first before Admin can accept or decline.' });
-    }
     if (booking.status === 'completed' && status !== 'completed') {
       await conn.rollback();
       return res.status(400).json({ error: 'Completed bookings cannot change status.' });
@@ -1445,6 +1440,7 @@ exports.updateBookingStatus = async (req, res) => {
     const isConfirmedCancelled = booking.status === 'confirmed' && status === 'cancelled';
     const isTransitionToCompleted = status === 'completed' && booking.status !== 'completed';
     const isManagerConfirming = isTransitionToConfirmed && actorRole !== 'admin';
+    const isAdminConfirmingDirectly = isTransitionToConfirmed && actorRole === 'admin';
     const isAdminAccepting = actorRole === 'admin' && status === 'confirmed';
     const isAdminDeclining = actorRole === 'admin' && status === 'cancelled' && (requestedAdminDecision === 'declined' || !booking.admin_decision || booking.admin_decision === 'pending');
     let stockShortages = [];
@@ -1795,20 +1791,24 @@ exports.updateBookingStatus = async (req, res) => {
     } catch (paySyncErr) {}
 
     await conn.commit();
-    const notifyTitle = isAdminAccepting
-      ? 'Booking accepted by Admin'
-      : isAdminDeclining
-        ? 'Booking declined by Admin'
-        : isManagerConfirming
-          ? 'Booking confirmed by Manager — awaiting Admin approval'
-          : 'Booking status updated';
-    const notifyMsg = isAdminAccepting
-      ? `Booking #${req.params.id} was accepted by Admin (${actorName}).`
-      : isAdminDeclining
-        ? `Booking #${req.params.id} was declined by Admin (${actorName}). Reason: ${cancellationReason}`
-        : isManagerConfirming
-          ? `Booking #${req.params.id} was confirmed by Manager (${actorName}) and is now ready for Admin accept/decline.`
-          : `Booking #${req.params.id} is now ${status} (by ${actorName}).`;
+    const notifyTitle = isAdminConfirmingDirectly
+      ? 'Booking confirmed by Admin'
+      : isAdminAccepting
+        ? 'Booking accepted by Admin'
+        : isAdminDeclining
+          ? 'Booking declined by Admin'
+          : isManagerConfirming
+            ? 'Booking confirmed by Manager — awaiting Admin approval'
+            : 'Booking status updated';
+    const notifyMsg = isAdminConfirmingDirectly
+      ? `Booking #${req.params.id} was confirmed directly by Admin (${actorName}) — no additional approval required.`
+      : isAdminAccepting
+        ? `Booking #${req.params.id} was accepted by Admin (${actorName}).`
+        : isAdminDeclining
+          ? `Booking #${req.params.id} was declined by Admin (${actorName}). Reason: ${cancellationReason}`
+          : isManagerConfirming
+            ? `Booking #${req.params.id} was confirmed by Manager (${actorName}) and is awaiting Admin approval.`
+            : `Booking #${req.params.id} is now ${status} (by ${actorName}).`;
     await notify('status', notifyTitle, notifyMsg, ['admin', 'manager', 'staff'], 'bookings');
     if (stockShortages.length) {
       await notify(

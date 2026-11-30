@@ -1133,6 +1133,7 @@ async function syncFromAPI() {
         changed = true;
       }
     }
+    if (typeof syncCompletedBookingsToClients === 'function' && syncCompletedBookingsToClients()) changed = true;
     if (changed) saveData();
   } catch(e) {
     console.error('Booking sync failed:', e);
@@ -1160,7 +1161,7 @@ function navigate(view) {
   if (view === 'calendar')  syncFromAPI().then(() => renderCalendar());
   if (view === 'assets')    renderAssets();
   if (view === 'dishes')    renderDishes();
-  if (view === 'clients')   renderClients();
+  if (view === 'clients')   { renderClients(); syncFromAPI().then(() => renderClients()); }
   if (view === 'reports')   renderReports();
   if (view === 'audit')     loadAuditLog();
   if (view === 'profile')   loadOwnProfile();
@@ -2308,13 +2309,52 @@ function setMenuArchiveView(showArchive) {
   document.getElementById('menu-archive-btn').className = `btn ${showArchive ? 'btn-primary' : 'btn-outline'}`;
 }
 
+function syncCompletedBookingsToClients() {
+  if (!data || !Array.isArray(data.bookings)) return false;
+  if (!Array.isArray(data.clients)) data.clients = [];
+  let added = false;
+  data.bookings.forEach(b => {
+    if (!b || b.status !== 'Completed' || b.archived) return;
+    const bName = String(b.client || '').trim();
+    const bEmail = String(b.email || '').trim().toLowerCase();
+    if (!bName && !bEmail) return;
+    const existing = data.clients.find(c =>
+      (bEmail && String(c.email || '').trim().toLowerCase() === bEmail) ||
+      (bName && String(c.name || '').trim().toLowerCase() === bName.toLowerCase())
+    );
+    if (!existing) {
+      data.clients.push({
+        id: typeof uid === 'function' ? uid('CL') : ('CL-' + String(b.id || Date.now())),
+        name: bName || bEmail,
+        phone: b.phone || '',
+        email: b.email || '',
+        address: b.venue || ''
+      });
+      added = true;
+    } else {
+      if (!existing.phone && b.phone) { existing.phone = b.phone; added = true; }
+      if (!existing.email && b.email) { existing.email = b.email; added = true; }
+      if (!existing.address && b.venue) { existing.address = b.venue; added = true; }
+    }
+  });
+  return added;
+}
+
 function renderClients() {
+  if (syncCompletedBookingsToClients()) saveData();
   const search = (document.getElementById('client-search')?.value || '').toLowerCase();
-  const items  = data.clients.filter(c => !search || c.name.toLowerCase().includes(search));
+  const items  = data.clients.filter(c => !search || c.name.toLowerCase().includes(search) || String(c.email || '').toLowerCase().includes(search));
 
   document.getElementById('clients-tbody').innerHTML = items.length
     ? items.map(c => {
-        const doneBks   = data.bookings.filter(b => b.client.toLowerCase() === c.name.toLowerCase() && b.status === 'Completed');
+        const matchClient = b => {
+          const cName = String(c.name || '').trim().toLowerCase();
+          const cEmail = String(c.email || '').trim().toLowerCase();
+          const bName = String(b.client || '').trim().toLowerCase();
+          const bEmail = String(b.email || '').trim().toLowerCase();
+          return (cName && bName === cName) || (cEmail && bEmail === cEmail);
+        };
+        const doneBks   = data.bookings.filter(b => matchClient(b) && b.status === 'Completed');
         const totalPaid = doneBks.reduce((s,b) => s + b.amount, 0);
         const hid = 'chrec-' + c.id;
         const histRows = doneBks.map(b => `<tr style="border-top:1px solid var(--border)">
@@ -2793,7 +2833,9 @@ async function applyBookingStatusChange(booking, nextStatus, cancellationReason,
   showConfirmation(booking);
   if (nextStatus === 'confirmed' && Array.isArray(booking.deployedAssets) && booking.deployedAssets.length) {
     const stockSummary = booking.deployedAssets.map(a => `${a.name}: ${a.current_stock} ${a.unit || 'pcs'} left`).join(', ');
-    notify(`Booking confirmed & assets deployed. Remaining stocks: ${stockSummary}`, '✅');
+    notify(`Booking confirmed & awaiting Admin approval. Remaining stocks: ${stockSummary}`, '✅');
+  } else if (nextStatus === 'confirmed') {
+    notify('Booking confirmed by Manager — awaiting Admin approval.', '✅');
   } else {
     notify(`Booking ${label.toLowerCase()}.`, '✅');
   }

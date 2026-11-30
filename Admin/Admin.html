@@ -64,7 +64,8 @@
         <div class="stats-grid sales-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
           <div class="stat-card stat-accent stat-money-in"><div class="stat-label">Total Money In</div><div class="stat-value" id="sales-total">₱0</div></div>
           <div class="stat-card stat-accent stat-money-out"><div class="stat-label">Total Money Out</div><div class="stat-value" id="sales-money-out">₱0</div></div>
-          <div class="stat-card stat-accent stat-net-profit"><div class="stat-label">Net Profit (In − Out)</div><div class="stat-value" id="sales-profit">₱0</div></div>
+          <div class="stat-card stat-accent stat-money-losses"><div class="stat-label">Money Losses</div><div class="stat-value" id="sales-money-losses" style="color:#991b1b">₱0</div><div id="sales-money-losses-sub" style="font-size:11px;color:var(--text-muted);margin-top:3px"></div></div>
+          <div class="stat-card stat-accent stat-net-profit"><div class="stat-label">Net Profit (In − Out)</div><div class="stat-value" id="sales-profit">₱0</div><div id="sales-net-after-losses" style="font-size:11px;color:var(--text-muted);margin-top:3px"></div></div>
           <div class="stat-card stat-accent"><div class="stat-label">Total Bookings</div><div class="stat-value" id="sales-bookings">0</div></div>
           <div class="stat-card stat-accent"><div class="stat-label">Avg. Sale per Booking</div><div class="stat-value" id="sales-avg">₱0</div></div>
           <div class="stat-card stat-accent"><div class="stat-label" id="sales-best-label">Best Month</div><div class="stat-value" id="sales-best">-</div></div>
@@ -94,6 +95,19 @@
                 <tbody id="sales-expenses-tbody"></tbody>
               </table>
             </div>
+          </div>
+        </div>
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span>Money Losses (Expired Stock, Disposals &amp; Unpaid Damages)</span>
+            <small id="sales-money-losses-badge" style="color:#991b1b;font-weight:700">Total Losses: ₱0</small>
+          </div>
+          <div id="sales-money-losses-sources"></div>
+          <div class="table-wrap" style="margin-top:12px">
+            <table>
+              <thead><tr><th>Date</th><th>Loss Source &amp; Details</th><th>Qty / Reference</th><th>Loss Amount</th></tr></thead>
+              <tbody id="sales-money-losses-tbody"></tbody>
+            </table>
           </div>
         </div>
         <div class="dash-grid" style="margin-top:0">
@@ -1220,6 +1234,7 @@ async function syncFromAPI() {
         changed = true;
       }
     }
+    if (typeof syncCompletedBookingsToClients === 'function' && syncCompletedBookingsToClients()) changed = true;
     if (changed) saveData();
   } catch(e) {
     console.error('Booking sync failed:', e);
@@ -1438,14 +1453,20 @@ function navigate(view) {
   document.querySelectorAll('.nav-item').forEach(n => {
     if (n.getAttribute('onclick') && n.getAttribute('onclick').includes("'" + view + "'")) n.classList.add('active');
   });
-  if (view === 'dashboard') { loadEventNotifications(); if (typeof refreshSalesFinancialData === 'function') refreshSalesFinancialData(); syncFromAPI().then(() => renderSalesAnalytics()); }
+  if (view === 'dashboard') {
+    loadEventNotifications();
+    if (typeof refreshSalesFinancialData === 'function') refreshSalesFinancialData();
+    if (typeof syncInventoryFromAPI === 'function') syncInventoryFromAPI().then(() => renderSalesAnalytics());
+    if (typeof fetchAssets === 'function') fetchAssets().then(() => renderSalesAnalytics());
+    syncFromAPI().then(() => renderSalesAnalytics());
+  }
   if (view === 'bookings')  syncFromAPI().then(() => renderBookings());
   if (view === 'inventory') syncInventoryFromAPI().then(() => renderInventory());
   if (view === 'menu')      renderMenuCards();
   if (view === 'calendar')  syncFromAPI().then(() => renderCalendar());
   if (view === 'assets')    renderAssets();
   if (view === 'dishes')    renderDishes();
-  if (view === 'clients')   renderClients();
+  if (view === 'clients')   { renderClients(); syncFromAPI().then(() => renderClients()); }
   if (view === 'reports')   renderReports();
   if (view === 'audit')     loadAuditLog();
   if (view === 'logins')    loadLoginActivity();
@@ -2407,11 +2428,8 @@ function renderBookings() {
           <td>${statusBadge(b.status)}${(() => {
             const st = String(b.status || '').toLowerCase();
             const adm = String(b.adminDecision || 'pending').toLowerCase();
-            if (!b.managerConfirmed && st === 'pending') {
-              return '<span class="badge badge-warning" style="margin-left:4px" title="Awaiting Manager confirmation before Admin can Accept or Decline">Awaiting Manager</span>';
-            }
             if (b.managerConfirmed && st === 'confirmed' && adm === 'pending') {
-              return '<span class="badge badge-info" style="margin-left:4px" title="Confirmed by Manager — ready for Admin Accept / Decline">For Admin Review</span>';
+              return '<span class="badge badge-info" style="margin-left:4px" title="Confirmed by Manager — awaiting Admin approval">For Admin Review</span>';
             }
             if (adm === 'accepted') {
               return '<span class="badge badge-success" style="margin-left:4px">Admin: Accepted</span>';
@@ -2423,7 +2441,7 @@ function renderBookings() {
           })()}${reqBadge}</td>
           <td><div class="bk-actions">
             <button class="btn btn-outline btn-sm" onclick="showConfirmation(data.bookings[${realIdx}])">View</button>
-            ${b.managerConfirmed && b.status === 'Confirmed' && String(b.adminDecision || 'pending').toLowerCase() === 'pending'
+            ${(b.status === 'Pending' || (b.managerConfirmed && b.status === 'Confirmed' && String(b.adminDecision || 'pending').toLowerCase() === 'pending'))
               ? `<button class="btn btn-success btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'confirmed')">Accept</button><button class="btn btn-danger btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'cancelled')">Decline</button>`
               : b.status === 'Confirmed' && String(b.adminDecision || '').toLowerCase() === 'accepted'
                 ? `<button class="btn btn-danger btn-sm" onclick="adminHandleBookingDecision('${auditEscape(b.id)}', 'cancelled')">Cancel</button>`
@@ -2507,19 +2525,58 @@ function setMenuArchiveView(showArchive) {
   document.getElementById('menu-archive-btn').className = `btn ${showArchive ? 'btn-primary' : 'btn-outline'}`;
 }
 
+function syncCompletedBookingsToClients() {
+  if (!data || !Array.isArray(data.bookings)) return false;
+  if (!Array.isArray(data.clients)) data.clients = [];
+  let added = false;
+  data.bookings.forEach(b => {
+    if (!b || b.status !== 'Completed' || b.archived) return;
+    const bName = String(b.client || '').trim();
+    const bEmail = String(b.email || '').trim().toLowerCase();
+    if (!bName && !bEmail) return;
+    const existing = data.clients.find(c =>
+      (bEmail && String(c.email || '').trim().toLowerCase() === bEmail) ||
+      (bName && String(c.name || '').trim().toLowerCase() === bName.toLowerCase())
+    );
+    if (!existing) {
+      data.clients.push({
+        id: typeof uid === 'function' ? uid('CL') : ('CL-' + String(b.id || Date.now())),
+        name: bName || bEmail,
+        phone: b.phone || '',
+        email: b.email || '',
+        address: b.venue || ''
+      });
+      added = true;
+    } else {
+      if (!existing.phone && b.phone) { existing.phone = b.phone; added = true; }
+      if (!existing.email && b.email) { existing.email = b.email; added = true; }
+      if (!existing.address && b.venue) { existing.address = b.venue; added = true; }
+    }
+  });
+  return added;
+}
+
 function renderClients() {
+  if (syncCompletedBookingsToClients()) saveData();
   const search = (document.getElementById('client-search')?.value || '').toLowerCase();
-  const items  = data.clients.filter(c => Boolean(c.archived) === clientArchiveView && (!search || c.name.toLowerCase().includes(search)));
+  const items  = data.clients.filter(c => Boolean(c.archived) === clientArchiveView && (!search || c.name.toLowerCase().includes(search) || String(c.email || '').toLowerCase().includes(search)));
   document.getElementById('client-active-btn').className = `btn ${clientArchiveView ? 'btn-outline' : 'btn-primary'}`;
   document.getElementById('client-archive-btn').className = `btn ${clientArchiveView ? 'btn-primary' : 'btn-outline'}`;
 
   document.getElementById('clients-tbody').innerHTML = items.length
     ? items.map(c => {
-        const doneBks   = data.bookings.filter(b => b.client.toLowerCase() === c.name.toLowerCase() && b.status === 'Completed');
+        const matchClient = b => {
+          const cName = String(c.name || '').trim().toLowerCase();
+          const cEmail = String(c.email || '').trim().toLowerCase();
+          const bName = String(b.client || '').trim().toLowerCase();
+          const bEmail = String(b.email || '').trim().toLowerCase();
+          return (cName && bName === cName) || (cEmail && bEmail === cEmail);
+        };
+        const doneBks   = data.bookings.filter(b => matchClient(b) && b.status === 'Completed');
         const totalPaid = doneBks.reduce((s,b) => s + b.amount, 0);
         const hid = 'chrec-' + c.id;
         const allBks = data.bookings
-          .filter(b => b.client.toLowerCase() === c.name.toLowerCase())
+          .filter(matchClient)
           .sort((a, b) => String(b.date).localeCompare(String(a.date)));
         const histRows = allBks.map(b => `<tr style="border-top:1px solid var(--border)">
             <td style="padding:7px 12px;font-size:12px;color:var(--muted)">${b.id}</td>
@@ -2727,17 +2784,17 @@ function showConfirmation(booking) {
     const mgrConfirmed = Boolean(booking.managerConfirmed);
     const admDecision = String(booking.adminDecision || 'pending').toLowerCase();
     const noteBadge = document.createElement('span');
-    noteBadge.className = `badge ${!mgrConfirmed ? 'badge-warning' : admDecision === 'accepted' ? 'badge-success' : admDecision === 'declined' ? 'badge-danger' : 'badge-info'}`;
+    noteBadge.className = `badge ${stLower === 'pending' ? 'badge-warning' : admDecision === 'accepted' ? 'badge-success' : admDecision === 'declined' ? 'badge-danger' : 'badge-info'}`;
     noteBadge.style.marginRight = 'auto';
-    noteBadge.textContent = !mgrConfirmed
-      ? 'Awaiting Manager Confirmation'
+    noteBadge.textContent = stLower === 'pending'
+      ? 'Pending — Admin Can Confirm Directly'
       : admDecision === 'accepted'
         ? `Admin: Accepted${booking.adminDecisionBy ? ' (' + booking.adminDecisionBy + ')' : ''}`
         : admDecision === 'declined'
           ? `Admin: Declined${booking.adminDecisionBy ? ' (' + booking.adminDecisionBy + ')' : ''}`
-          : 'Manager Confirmed — Ready for Admin Decision';
+          : 'Manager Confirmed — Awaiting Admin Approval';
     actions.appendChild(noteBadge);
-    if (mgrConfirmed && stLower === 'confirmed' && admDecision === 'pending') {
+    if (stLower === 'pending' || (mgrConfirmed && stLower === 'confirmed' && admDecision === 'pending')) {
       addAct('Accept & Confirm Booking', 'btn btn-success', () => adminHandleBookingDecision(booking.id, 'confirmed'));
       addAct('Decline Booking', 'btn btn-danger', () => adminHandleBookingDecision(booking.id, 'cancelled'));
     } else if (stLower === 'confirmed' && admDecision === 'accepted') {
@@ -2753,13 +2810,10 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
   const labels = { confirmed: 'Confirmed', cancelled: 'Cancelled' };
   const label = labels[nextStatus];
   if (!label) return;
-  if (!booking.managerConfirmed) {
-    notify('Manager must confirm this booking first before Admin can accept or decline.', '⏳');
-    return;
-  }
 
   let deployedAssetsPayload = null;
   let cancellationReason = '';
+  const isDirectlyConfirmingPending = String(booking.status || '').toLowerCase() === 'pending';
   const isPendingAdminDecision = String(booking.adminDecision || 'pending').toLowerCase() === 'pending';
   const adminDecisionPayload = nextStatus === 'confirmed' ? 'accepted' : (isPendingAdminDecision ? 'declined' : String(booking.adminDecision || 'declined').toLowerCase());
 
@@ -2767,12 +2821,14 @@ async function adminHandleBookingDecision(bookingId, nextStatus) {
     const ok = await Swal.fire({
       title: 'Accept & Confirm Booking?',
       html: `<div style="text-align:left;font-size:13.5px;color:#444">
-        <p style="margin:0 0 8px">Are you sure you want to accept <strong>${auditEscape(booking.client)}</strong>'s booking for <strong>${auditEscape(booking.event)}</strong> on <strong>${auditEscape(fmtDate(booking.date))}</strong>?</p>
-        <p style="margin:0;color:#666;font-size:12.5px">Confirmed by Manager${booking.managerConfirmedBy ? ' (' + auditEscape(booking.managerConfirmedBy) + ')' : ''}. Once accepted, staff and asset deployments prepared by the Manager will remain attached in Booking Details.</p>
+        <p style="margin:0 0 8px">Are you sure you want to confirm and accept <strong>${auditEscape(booking.client)}</strong>'s booking for <strong>${auditEscape(booking.event)}</strong> on <strong>${auditEscape(fmtDate(booking.date))}</strong>?</p>
+        <p style="margin:0;color:#666;font-size:12.5px">${isDirectlyConfirmingPending
+          ? 'Confirming directly as Admin requires no additional approval and will deduct the required package ingredients and assets from inventory.'
+          : `Confirmed by Manager${booking.managerConfirmedBy ? ' (' + auditEscape(booking.managerConfirmedBy) + ')' : ''}. Once accepted, staff and asset deployments prepared by the Manager will remain attached in Booking Details.`}</p>
       </div>`,
       icon: 'question',
       showCancelButton: true,
-      confirmButtonText: 'Accept Booking',
+      confirmButtonText: 'Accept & Confirm',
       cancelButtonText: 'Go Back',
       confirmButtonColor: '#2d7a3a',
       reverseButtons: true

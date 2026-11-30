@@ -526,6 +526,7 @@ textarea { resize: vertical; min-height: 80px; }
 .sales-line-svg { width:100%; height:220px; display:block; overflow:visible; }
 .sales-kpi-grid .stat-money-in { border-left:4px solid #15803d; }
 .sales-kpi-grid .stat-money-out { border-left:4px solid #b42318; }
+.sales-kpi-grid .stat-money-losses { border-left:4px solid #991b1b; }
 .sales-kpi-grid .stat-net-profit { border-left:4px solid #1d4ed8; }
 .sales-source-row { margin-bottom:11px; }
 .sales-source-head { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13.5px; margin-bottom:4px; color:var(--dark); }

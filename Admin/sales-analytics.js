@@ -235,6 +235,110 @@ function collectMoneyOutEntries(dateInRange) {
   return entries.sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }
 
+function collectMoneyLossEntries(dateInRange, inRangeBookings) {
+  const entries = [];
+  const costLookup = computeInventoryCostLookup();
+  const invList = Array.isArray(data && data.inventory) ? data.inventory : [];
+  const todayStr = salesIso(new Date());
+
+  // 1. Expired Perishable Stock currently in Inventory / FEFO batches
+  if (typeof _salesGlobal.computeExpiredInventoryLosses === 'function') {
+    const expiredStats = _salesGlobal.computeExpiredInventoryLosses(invList);
+    (expiredStats.details || []).forEach((d, idx) => {
+      if (!(Number(d.lossAmount) > 0)) return;
+      entries.push({
+        id: 'exp-inv-' + idx,
+        date: d.expiryDate || todayStr,
+        category: 'Expired Perishable Stock',
+        description: `${d.name} (expired ${d.expiryDate || 'lot'})`,
+        qtyInfo: `${d.expiredQty} ${d.unit || 'units'}`,
+        amount: Math.round(Number(d.lossAmount) * 100) / 100
+      });
+    });
+  } else {
+    invList.forEach((item, idx) => {
+      if (!item || item.archived || !item.isPerishable) return;
+      const defaultCost = Math.max(0, Number(item.costPerUnit ?? item.cost_per_unit ?? 0) || 0);
+      const lots = Array.isArray(item.batches) ? item.batches : [];
+      if (lots.length > 0) {
+        lots.forEach((lot, lidx) => {
+          const rem = Math.max(0, Number(lot.qty_remaining) || 0);
+          const exp = lot.expiry_date ? String(lot.expiry_date).slice(0, 10) : '';
+          if (rem > 0 && exp && exp <= todayStr) {
+            const uCost = Number(lot.unit_cost) > 0 ? Number(lot.unit_cost) : defaultCost;
+            const loss = Math.round(rem * uCost * 100) / 100;
+            if (loss > 0) {
+              entries.push({
+                id: `exp-lot-${idx}-${lidx}`,
+                date: exp,
+                category: 'Expired Perishable Stock',
+                description: `${item.name} (${lot.batch_code || 'Lot'})`,
+                qtyInfo: `${rem} ${item.unit || 'units'}`,
+                amount: loss
+              });
+            }
+          }
+        });
+      } else {
+        const exp = String(item.expiryDate ?? item.expiry_date ?? '').slice(0, 10);
+        const qty = Math.max(0, Number(item.stock) || 0);
+        if (exp && exp <= todayStr && qty > 0) {
+          const loss = Math.round(qty * defaultCost * 100) / 100;
+          if (loss > 0) {
+            entries.push({
+              id: 'exp-item-' + idx,
+              date: exp,
+              category: 'Expired Perishable Stock',
+              description: `${item.name} (expired ${exp})`,
+              qtyInfo: `${qty} ${item.unit || 'units'}`,
+              amount: loss
+            });
+          }
+        }
+      }
+    });
+  }
+
+  // 2. Disposed / Spoiled Inventory Write-offs in selected period
+  salesMovementsCache.forEach(mv => {
+    const chg = Number(mv && mv.change_qty) || 0;
+    const reason = String(mv && mv.reason || '').trim();
+    if (chg >= 0 || !/(dispos|expir|spoil|waste|loss|write.?off)/i.test(reason)) return;
+    const d = String(mv.created_at || mv.createdAt || '').slice(0, 10);
+    if (!dateInRange(d)) return;
+    const qty = Math.abs(chg);
+    const unitCost = costLookup.get(String(mv.item_id)) ?? costLookup.get('name:' + String(mv.item_name || '').toLowerCase()) ?? 0;
+    const loss = Math.round(qty * unitCost * 100) / 100;
+    if (loss <= 0) return;
+    entries.push({
+      id: 'mv-loss-' + mv.id,
+      date: d,
+      category: 'Disposed / Spoiled Stock',
+      description: `${mv.item_name || 'Inventory Item'} (${reason})`,
+      qtyInfo: `${qty} disposed`,
+      amount: loss
+    });
+  });
+
+  // 3. Unpaid Damaged Asset / Event Losses in selected period
+  (Array.isArray(inRangeBookings) ? inRangeBookings : []).forEach(b => {
+    if (!b || b.status !== 'Completed') return;
+    const dmg = Number(b.damageFee) || 0;
+    if (dmg > 0 && !b.damageFeePaid) {
+      entries.push({
+        id: 'bk-dmg-loss-' + b.id,
+        date: String(b.date || '').slice(0, 10),
+        category: 'Unpaid Damage Losses',
+        description: `${b.client || 'Booking'} (${b.id}) — uncollected damage fee`,
+        qtyInfo: b.damageConflictNotes || 'Unpaid damage',
+        amount: Math.round(dmg * 100) / 100
+      });
+    }
+  });
+
+  return entries.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+}
+
 function buildSmoothSvgPath(points, minY, maxY) {
   if (!points.length) return '';
   if (points.length === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
@@ -483,10 +587,33 @@ function renderSalesAnalytics() {
   const outEl = document.getElementById('sales-money-out');
   if (outEl) outEl.textContent = fmtMoney(totalMoneyOut);
 
+  const lossEntries = collectMoneyLossEntries(dateInRange, inRange);
+  const totalMoneyLosses = Math.round(lossEntries.reduce((s, e) => s + e.amount, 0) * 100) / 100;
+  const lossesEl = document.getElementById('sales-money-losses');
+  if (lossesEl) lossesEl.textContent = fmtMoney(totalMoneyLosses);
+  const lossesBadgeEl = document.getElementById('sales-money-losses-badge');
+  if (lossesBadgeEl) lossesBadgeEl.textContent = 'Total Losses: ' + fmtMoney(totalMoneyLosses);
+
+  const lossByCat = new Map();
+  lossEntries.forEach(e => lossByCat.set(e.category, Math.round(((lossByCat.get(e.category) || 0) + e.amount) * 100) / 100));
+  const lossesSubEl = document.getElementById('sales-money-losses-sub');
+  if (lossesSubEl) {
+    lossesSubEl.textContent = lossByCat.size
+      ? Array.from(lossByCat.entries()).map(([cat, amt]) => `${cat.split(' ')[0]}: ${fmtMoney(amt)}`).join(' · ')
+      : 'No recorded losses';
+  }
+
   const profitEl = document.getElementById('sales-profit');
   if (profitEl) {
     profitEl.textContent = (netProfit < 0 ? '-' : '') + fmtMoney(Math.abs(netProfit));
     profitEl.style.color = netProfit < 0 ? '#b42318' : '#1d4ed8';
+  }
+  const netAfterLossesEl = document.getElementById('sales-net-after-losses');
+  if (netAfterLossesEl) {
+    const netAfter = Math.round((netProfit - totalMoneyLosses) * 100) / 100;
+    netAfterLossesEl.textContent = totalMoneyLosses > 0
+      ? `After Losses: ${netAfter < 0 ? '-' : ''}${fmtMoney(Math.abs(netAfter))}`
+      : '';
   }
 
   document.getElementById('sales-bookings').textContent = inRange.length;
@@ -535,6 +662,33 @@ function renderSalesAnalytics() {
     outItems.push({ label: 'No Money Out recorded for this period yet', amount: 0, color: '#9ca3af' });
   }
   renderProgressRows('sales-money-out-sources', outItems, totalMoneyOut, '');
+
+  const lossesSourcesEl = document.getElementById('sales-money-losses-sources');
+  if (lossesSourcesEl) {
+    const lossItems = Array.from(lossByCat.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([label, amount], idx) => ({
+        label,
+        amount,
+        color: idx === 0 ? '#991b1b' : idx === 1 ? '#b45309' : '#dc2626'
+      }));
+    if (!lossItems.length) {
+      lossItems.push({ label: 'No inventory expiry, disposal, or unpaid damage losses', amount: 0, color: '#9ca3af' });
+    }
+    renderProgressRows('sales-money-losses-sources', lossItems, totalMoneyLosses, '');
+  }
+
+  const lossesTbody = document.getElementById('sales-money-losses-tbody');
+  if (lossesTbody) {
+    lossesTbody.innerHTML = lossEntries.length
+      ? lossEntries.slice(0, 20).map(e => `<tr>
+          <td>${auditEscape(e.date || '—')}</td>
+          <td><strong>${auditEscape(e.category)}</strong><br><small style="color:var(--text-muted)">${auditEscape(e.description || '—')}</small></td>
+          <td>${auditEscape(e.qtyInfo || '—')}</td>
+          <td><strong style="color:#991b1b">-${fmtMoney(e.amount)}</strong></td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" style="color:var(--text-muted)">No money losses recorded (no expired items, disposals, or unpaid damage losses).</td></tr>';
+  }
 
   const expTbody = document.getElementById('sales-expenses-tbody');
   if (expTbody) {
