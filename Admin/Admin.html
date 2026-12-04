@@ -563,8 +563,8 @@
           <option value="4:00 PM"><option value="5:00 PM"><option value="6:00 PM">
         </datalist>
       </div>
-      <div class="form-group"><label>Event Persons <small>(Optional Pax &middot; auto-subtracts if &lt; package)</small></label><input id="bk-pax" type="number" min="1" step="1" placeholder="Default: package pax"></div>
-      <div class="form-group"><label>Additional Guests <small>(Optional &middot; &#8369;350/pax)</small></label><input id="bk-addguests" type="number" min="0" step="1" placeholder="0 (optional)"><input id="bk-guests" type="hidden" value="0"></div>
+      <div class="form-group"><label>Event Persons <small>(Optional Pax &middot; max 150)</small></label><input id="bk-pax" type="number" min="1" max="150" maxlength="3" inputmode="numeric" step="1" placeholder="Default: package pax"></div>
+      <div class="form-group"><label>Additional Guests <small>(Optional &middot; &#8369;350/pax &middot; max 150 total)</small></label><input id="bk-addguests" type="number" min="0" max="150" maxlength="3" inputmode="numeric" step="1" placeholder="0 (optional)"><input id="bk-guests" type="hidden" value="0"></div>
       <div class="form-group"><label>Package</label><select id="bk-package"><option value="">Select package...</option></select></div>
       <div class="form-group"><label>Venue</label><input id="bk-venue" type="text" placeholder="Event venue address"></div>
       <div class="form-group"><label>Package Price (₱)</label><input id="bk-pkgprice" type="number" readonly placeholder="Auto-filled from package"></div>
@@ -1842,6 +1842,7 @@ async function saveBooking() {
   const guests = document.getElementById('bk-guests')?.value;
   const amount = document.getElementById('bk-amount').value;
   if (!client || !event || !date || (!addGuestsEl && !guests) || !amount) { notify('Please fill all required fields', '⚠️'); return; }
+  if (addGuests > 150 || (parseInt(guests, 10) || 0) > 150) { notify('Maximum catering capacity is 150 persons.', '⚠️'); return; }
   if (!window.isRealName(client)) { notify('Enter the client\'s real full name.', '⚠️'); return; }
   if (!/^\d{11}$/.test(document.getElementById('bk-phone').value.trim())) { notify('Contact number must be exactly 11 digits.', '⚠️'); return; }
 

@@ -672,15 +672,15 @@ body.booking-first #inquiry .section-inner{padding-top:130px}
 
         <div class="form-row">
           <div class="form-group">
-            <label for="event-pax">Number of Persons in Event <small style="font-weight:400;color:var(--muted)">(Optional Pax &mdash; auto-subtracts if less than offer)</small></label>
-            <input type="number" id="event-pax" name="customPax" min="1" step="1" placeholder="Default: full package pax (e.g. 50)">
-            <small id="event-pax-hint" style="color:var(--muted);display:block;margin-top:4px">Leave blank to keep the fixed package pax, or enter fewer guests (e.g. 37) to auto-deduct unused heads.</small>
+            <label for="event-pax">Number of Persons in Event <small style="font-weight:400;color:var(--muted)">(Optional Pax &middot; max 150)</small></label>
+            <input type="number" id="event-pax" name="customPax" min="1" max="150" maxlength="3" inputmode="numeric" step="1" placeholder="Default: full package pax (max 150)">
+            <small id="event-pax-hint" style="color:var(--muted);display:block;margin-top:4px">Leave blank to keep the fixed package pax, or enter fewer guests (e.g. 37) up to 150 max.</small>
             <small id="event-pax-msg" style="display:none;color:#c0392b"></small>
           </div>
           <div class="form-group">
-            <label for="additional-guests">Additional Guests <small style="font-weight:400;color:var(--muted)">(Optional &mdash; &#8369;350 / person beyond package)</small></label>
-            <input type="number" id="additional-guests" name="additionalGuests" min="0" step="1" placeholder="0 (optional)">
-            <small id="additional-guests-hint" style="color:var(--muted);display:block;margin-top:4px">Included package capacity is covered. Enter only extra guests beyond the package.</small>
+            <label for="additional-guests">Additional Guests <small style="font-weight:400;color:var(--muted)">(Optional &middot; &#8369;350 / person &middot; max 150 total)</small></label>
+            <input type="number" id="additional-guests" name="additionalGuests" min="0" max="150" maxlength="3" inputmode="numeric" step="1" placeholder="0 (optional)">
+            <small id="additional-guests-hint" style="color:var(--muted);display:block;margin-top:4px">Maximum total catering capacity is 150 persons (3 digits max).</small>
             <small id="guests-msg" style="display:none;color:#c0392b"></small>
           </div>
         </div>
@@ -1532,13 +1532,28 @@ function getSelectedPackageDetails() {
     adjustedPrice
   };
 }
+const MAX_CATERING_PAX = 150;
+function sanitizePaxInput(input, maxLimit) {
+  if (!input) return;
+  const cap = Math.max(0, Math.min(MAX_CATERING_PAX, Number.isFinite(Number(maxLimit)) ? Number(maxLimit) : MAX_CATERING_PAX));
+  const raw = String(input.value || '').replace(/\D/g, '').slice(0, 3);
+  if (raw === '') {
+    if (input.value !== '') input.value = '';
+    return;
+  }
+  let num = parseInt(raw, 10);
+  if (num > cap) num = cap;
+  if (String(input.value) !== String(num)) input.value = String(num);
+}
 function checkEventPaxField() {
   const input = document.getElementById('event-pax');
   if (!input) return true;
   const raw = String(input.value || '').trim();
   const v = Number(raw);
   let text = '';
-  if (raw !== '' && (!Number.isInteger(v) || v < 1)) text = 'Enter a whole number of at least 1 person (or leave blank).';
+  if (raw !== '' && (!Number.isInteger(v) || v < 1 || v > MAX_CATERING_PAX)) {
+    text = `Enter a whole number between 1 and ${MAX_CATERING_PAX} persons (or leave blank).`;
+  }
   return fieldMsg('event-pax', 'event-pax-msg', text);
 }
 function checkGuests() {
@@ -1546,8 +1561,17 @@ function checkGuests() {
   if (!input) return true;
   const raw = String(input.value || '').trim();
   const v = Number(raw);
+  const info = getSelectedPackageDetails();
+  const effectiveBase = (info.basePax > 0 && info.customPax && info.customPax < info.basePax)
+    ? info.customPax
+    : (info.basePax > 0 ? info.basePax : (info.customPax || 0));
+  const maxAdd = Math.max(0, MAX_CATERING_PAX - effectiveBase);
   let text = '';
-  if (raw !== '' && (!Number.isInteger(v) || v < 0)) text = 'Enter 0 or a whole number for additional guests.';
+  if (raw !== '' && (!Number.isInteger(v) || v < 0)) {
+    text = 'Enter 0 or a whole number for additional guests.';
+  } else if (raw !== '' && (v > MAX_CATERING_PAX || (effectiveBase + v) > MAX_CATERING_PAX)) {
+    text = `Maximum catering capacity is ${MAX_CATERING_PAX} persons total (up to ${maxAdd} additional guests for this selection).`;
+  }
   return fieldMsg('additional-guests', 'guests-msg', text);
 }
 function checkEmailField() {
@@ -1614,13 +1638,25 @@ function updateCustomerPricing() {
   const addHint = document.getElementById('additional-guests-hint');
   const paxHint = document.getElementById('event-pax-hint');
   if (addInput) {
+    const effectiveBase = (info.basePax > 0 && info.customPax && info.customPax < info.basePax)
+      ? info.customPax
+      : (info.basePax > 0 ? info.basePax : (info.customPax || 0));
+    const remainingAddCap = Math.max(0, MAX_CATERING_PAX - effectiveBase);
+    addInput.max = String(remainingAddCap);
     const reduced = info.subtractedPax > 0;
-    addInput.disabled = reduced;
-    if (reduced) addInput.value = '';
+    const atCap = remainingAddCap === 0;
+    addInput.disabled = reduced || atCap;
+    if (reduced || atCap) {
+      addInput.value = '';
+    } else if (String(addInput.value || '').trim() !== '' && Number(addInput.value) > remainingAddCap) {
+      addInput.value = String(remainingAddCap);
+    }
     if (addHint) {
       addHint.textContent = reduced
         ? `Disabled while custom event pax (${info.customPax}) is below package capacity (${info.basePax} pax).`
-        : 'Included package capacity is covered. Enter only extra guests beyond the package.';
+        : atCap
+          ? `Maximum catering capacity (${MAX_CATERING_PAX} persons) reached.`
+          : `Max ${remainingAddCap} additional guest(s) allowed (catering limit: ${MAX_CATERING_PAX} persons total).`;
     }
   }
   if (paxHint) {
@@ -1655,8 +1691,28 @@ function updateCustomerPricing() {
   totalPriceEl.textContent = 'Total Price: \u20b1' + info.adjustedPrice.toLocaleString('en-PH') + extraLabel;
   downPayEl.textContent    = 'Down Payment (20%): \u20b1' + Math.round(info.adjustedPrice * 0.2).toLocaleString('en-PH');
 }
-document.getElementById('event-pax')?.addEventListener('input', () => { checkEventPaxField(); updateCustomerPricing(); });
-document.getElementById('additional-guests').addEventListener('input', () => { checkGuests(); updateCustomerPricing(); });
+['event-pax', 'additional-guests'].forEach((id) => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('keydown', (e) => {
+    if (['e', 'E', '+', '-', '.', ','].includes(e.key)) e.preventDefault();
+  });
+});
+document.getElementById('event-pax')?.addEventListener('input', function () {
+  sanitizePaxInput(this, MAX_CATERING_PAX);
+  checkEventPaxField();
+  updateCustomerPricing();
+});
+document.getElementById('additional-guests').addEventListener('input', function () {
+  const info = getSelectedPackageDetails();
+  const effectiveBase = (info.basePax > 0 && info.customPax && info.customPax < info.basePax)
+    ? info.customPax
+    : (info.basePax > 0 ? info.basePax : (info.customPax || 0));
+  const maxAdd = Math.max(0, MAX_CATERING_PAX - effectiveBase);
+  sanitizePaxInput(this, maxAdd);
+  checkGuests();
+  updateCustomerPricing();
+});
 document.getElementById('email').addEventListener('blur', checkEmailField);
 document.getElementById('email').addEventListener('input', () => { if (document.getElementById('email-msg').style.display === 'block') checkEmailField(); });
 document.getElementById('event-time').addEventListener('input', () => checkEventTime(false));
@@ -3287,8 +3343,8 @@ document.getElementById('inquiryForm').addEventListener('submit', async (e) => {
     resetBtn();
     return;
   }
-  if (!checkEventPaxField()) {
-    await showPopup('error', 'Invalid guest count', document.getElementById('event-pax-msg')?.textContent || 'Enter a whole number of at least 1 person.');
+  if (!checkEventPaxField() || !checkGuests()) {
+    await showPopup('error', 'Invalid guest count', document.getElementById('event-pax-msg')?.textContent || document.getElementById('guests-msg')?.textContent || `Maximum catering capacity is ${MAX_CATERING_PAX} persons.`);
     resetBtn();
     return;
   }

@@ -211,12 +211,50 @@
     } catch (e) { return false; }
   }
 
+  var MAX_CATERING_PAX = 150;
+  function sanitizePaxField(el, maxAllowed) {
+    if (!el || el.tagName === 'SELECT') return;
+    var cap = Math.max(0, Math.min(MAX_CATERING_PAX, Number.isFinite(Number(maxAllowed)) ? Number(maxAllowed) : MAX_CATERING_PAX));
+    var raw = String(el.value || '').replace(/\D/g, '').slice(0, 3);
+    if (raw === '') {
+      if (el.value !== '') el.value = '';
+      return;
+    }
+    var n = parseInt(raw, 10);
+    if (n > cap) n = cap;
+    if (String(el.value) !== String(n)) el.value = String(n);
+  }
+  function effectiveBasePaxForForm() {
+    var pkg = selectedPackage();
+    var basePax = pkg ? (Number(pkg.max_guests || pkg.maxGuests || pkg.min_guests || pkg.minGuests || 0) || 0) : 0;
+    var paxEl = $('bk-pax');
+    var rawPax = paxEl && String(paxEl.value || '').trim() !== '' ? Math.max(1, Math.trunc(Number(paxEl.value) || 0)) : null;
+    if (basePax > 0 && rawPax !== null && rawPax < basePax) return rawPax;
+    return basePax > 0 ? basePax : (rawPax || 0);
+  }
   function checkGuests(show) {
+    var paxEl = $('bk-pax');
+    if (paxEl) {
+      var pRaw = String(paxEl.value || '').trim();
+      var pVal = Number(pRaw);
+      var pMsg = pRaw !== '' && (!Number.isInteger(pVal) || pVal < 1 || pVal > MAX_CATERING_PAX)
+        ? 'Event persons must be between 1 and ' + MAX_CATERING_PAX + '.'
+        : '';
+      if (show || !pMsg) setError(paxEl, pMsg);
+      if (pMsg) return false;
+    }
     var addEl = $('bk-addguests');
     if (addEl) {
       var raw = String(addEl.value || '').trim();
       var val = Number(raw);
-      var msg = raw !== '' && (!Number.isInteger(val) || val < 0) ? 'Additional guests must be 0 or a whole number.' : '';
+      var base = effectiveBasePaxForForm();
+      var remainingCap = Math.max(0, MAX_CATERING_PAX - base);
+      var msg = '';
+      if (raw !== '' && (!Number.isInteger(val) || val < 0)) {
+        msg = 'Additional guests must be 0 or a whole number.';
+      } else if (raw !== '' && (val > MAX_CATERING_PAX || base + val > MAX_CATERING_PAX)) {
+        msg = 'Maximum catering capacity is ' + MAX_CATERING_PAX + ' persons total (up to ' + remainingCap + ' additional guests).';
+      }
       if (show || !msg) setError(addEl, msg);
       return !msg;
     }
@@ -224,7 +262,9 @@
     if (!input || input.tagName === 'SELECT') return true;
     var value = Number(input.value);
     var message = '';
-    if (input.value !== '' && (!Number.isInteger(value) || value < 0)) message = 'Enter a whole number of guests.';
+    if (input.value !== '' && (!Number.isInteger(value) || value < 0 || value > MAX_CATERING_PAX)) {
+      message = 'Guests must be between 1 and ' + MAX_CATERING_PAX + '.';
+    }
     if (show || !message) setError(input, message);
     return !message;
   }
@@ -282,18 +322,31 @@
       var deduction = Math.round(subtracted * perHead);
       effectivePkgBase = Math.max(0, price - deduction);
       addGuests = 0;
-      if (addEl) { addEl.value = ''; addEl.disabled = true; }
-      if ($('bk-guests')) $('bk-guests').value = rawPax;
+      if (addEl) { addEl.value = ''; addEl.disabled = true; addEl.max = '0'; }
+      if ($('bk-guests')) $('bk-guests').value = Math.min(MAX_CATERING_PAX, rawPax);
       if (paxEl) hint(paxEl, 'Reduced ' + rawPax + ' pax (−' + subtracted + ' × ₱' + Math.round(perHead).toLocaleString('en-PH') + ' = −₱' + deduction.toLocaleString('en-PH') + ' off)');
     } else {
-      if (addEl) addEl.disabled = false;
+      var effBase = basePax > 0 ? basePax : (rawPax || 0);
+      var maxAddCap = Math.max(0, MAX_CATERING_PAX - effBase);
+      if (addEl) {
+        addEl.max = String(maxAddCap);
+        addEl.disabled = maxAddCap === 0;
+        if (maxAddCap === 0) {
+          addEl.value = '';
+          addGuests = 0;
+        } else if (addGuests > maxAddCap) {
+          addGuests = maxAddCap;
+          addEl.value = String(maxAddCap);
+        }
+      }
       if (pkg && basePax > 0 && rawPax !== null && rawPax > basePax && addGuests === 0) {
-        addGuests = rawPax - basePax;
+        addGuests = Math.min(maxAddCap, rawPax - basePax);
       }
       if ($('bk-guests')) {
-        $('bk-guests').value = pkg ? ((basePax + addGuests) || rawPax || 1) : (rawPax || addGuests || 0);
+        var computedGuests = pkg ? ((basePax + addGuests) || rawPax || 1) : (rawPax || addGuests || 0);
+        $('bk-guests').value = Math.min(MAX_CATERING_PAX, computedGuests);
       }
-      if (paxEl) hint(paxEl, basePax ? ('Package offer covers ' + basePax + ' pax (optional: type fewer to auto-subtract).') : '');
+      if (paxEl) hint(paxEl, basePax ? ('Package offer covers ' + basePax + ' pax (max ' + MAX_CATERING_PAX + ' total; up to ' + maxAddCap + ' additional).') : ('Max ' + MAX_CATERING_PAX + ' persons.'));
     }
 
     var guestExtraFee = addGuests * 350;
@@ -409,11 +462,31 @@
 
   function bind() {
     var map = { 'bk-date': ['change', function () { checkDate(true); checkTime(false); }], 'bk-time': ['blur', function () { checkTime(true); }],
-      'bk-addguests': ['input', function () { checkGuests(true); recalc(); }],
-      'bk-pax': ['input', recalc],
-      'bk-guests': ['input', function () { checkGuests(true); }], 'bk-email': ['blur', function () { checkEmail(true); }],
+      'bk-addguests': ['input', function () {
+        var remaining = Math.max(0, MAX_CATERING_PAX - effectiveBasePaxForForm());
+        sanitizePaxField($('bk-addguests'), remaining);
+        checkGuests(true);
+        recalc();
+      }],
+      'bk-pax': ['input', function () {
+        sanitizePaxField($('bk-pax'), MAX_CATERING_PAX);
+        checkGuests(true);
+        recalc();
+      }],
+      'bk-guests': ['input', function () {
+        sanitizePaxField($('bk-guests'), MAX_CATERING_PAX);
+        checkGuests(true);
+      }], 'bk-email': ['blur', function () { checkEmail(true); }],
       'bk-package': ['change', onPackageChange], 'bk-addcost': ['input', recalc], 'bk-distance': ['input', recalc] };
     Object.keys(map).forEach(function (id) { if ($(id)) $(id).addEventListener(map[id][0], map[id][1]); });
+    ['bk-pax', 'bk-addguests', 'bk-guests'].forEach(function (id) {
+      var el = $(id);
+      if (el && el.tagName === 'INPUT') {
+        el.addEventListener('keydown', function (e) {
+          if (['e', 'E', '+', '-', '.', ','].indexOf(e.key) !== -1) e.preventDefault();
+        });
+      }
+    });
     if ($('bk-venue') && $('bk-distance') && typeof fetch === 'function') {
       $('bk-venue').addEventListener('blur', function () {
         var addr = $('bk-venue').value.trim();

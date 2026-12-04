@@ -28,6 +28,7 @@ function batchesHelper() {
 const TERMS_VERSION = '2026-10-15';
 const MAX_EVENTS_PER_DAY = 2;
 const MIN_BOOKING_LEAD_DAYS = 3;
+const MAX_CATERING_PAX = 150;
 const ADDITIONAL_GUEST_RATE = 350;
 const CAINTA_BASE_TRANSPORT_FEE = 500;
 const CAINTA_FREE_DISTANCE_KM = 20;
@@ -273,10 +274,11 @@ function summarizeBookingLedger(booking, ledgerRows = [], pkg = null) {
   };
 }
 
-// Rejects a guest count above the package limit (a limit of 0 means no limit).
+// Rejects a guest count above the package limit (a limit of 0 means no package-specific limit, but 150 max catering capacity still applies).
 async function guestLimitError(packageName, guests) {
   const count = Number(guests);
   if (!Number.isFinite(count) || count < 0) return 'Enter a valid number of guests.';
+  if (count > MAX_CATERING_PAX) return `Maximum catering capacity is ${MAX_CATERING_PAX} persons.`;
   const [rows] = await pool.query('SELECT name, max_guests FROM Packages WHERE name = ? LIMIT 1', [packageName]);
   const max = rows.length ? Number(rows[0].max_guests) : 0;
   if (max > 0 && count > max) return `The ${rows[0].name} allows a maximum of ${max} guests.`;
@@ -539,6 +541,17 @@ exports.createBooking = async (req, res) => {
     if (eventTime && !isWithinBusinessHours(eventTime)) {
       return res.status(400).json({ error: 'Event time must be within business hours (8:00 AM to 6:00 PM).' });
     }
+    const hasCustomPaxInput = customPax !== undefined && customPax !== null && String(customPax).trim() !== '';
+    if (hasCustomPaxInput && (!Number.isInteger(Number(customPax)) || Number(customPax) < 1 || Number(customPax) > MAX_CATERING_PAX)) {
+      return res.status(400).json({ error: `Number of persons in event must be between 1 and ${MAX_CATERING_PAX}.` });
+    }
+    const rawAddGuestsProvided = additionalGuests !== undefined && additionalGuests !== null && String(additionalGuests).trim() !== '';
+    if (rawAddGuestsProvided && (!Number.isInteger(Number(additionalGuests)) || Number(additionalGuests) < 0 || Number(additionalGuests) > MAX_CATERING_PAX)) {
+      return res.status(400).json({ error: `Additional guests must be between 0 and ${MAX_CATERING_PAX}.` });
+    }
+    if (guests !== undefined && guests !== null && String(guests).trim() !== '' && Number(guests) > MAX_CATERING_PAX) {
+      return res.status(400).json({ error: `Maximum catering capacity is ${MAX_CATERING_PAX} persons per booking.` });
+    }
     const addGuestsCount = Math.max(0, Math.trunc(Number(additionalGuests) || 0));
     const hasExplicitAdditionalGuests = additionalGuests !== undefined && additionalGuests !== null;
     if (req.internalBooking && !hasExplicitAdditionalGuests && (!Number.isInteger(Number(guests)) || Number(guests) < 1)) {
@@ -635,6 +648,11 @@ exports.createBooking = async (req, res) => {
       const pkgPax = Number(pkgRows[0].max_guests) || Number(pkgRows[0].min_guests) || 50;
       const paxScale = pkgPax > 0 ? (pkgPax / 50) : 1;
       const ingGuestPricing = computePackageGuestPricing(pkgRows[0].price, pkgPax, customPax, addGuestsCount);
+      if (ingGuestPricing.totalGuests > MAX_CATERING_PAX) {
+        return res.status(400).json({
+          error: `Maximum catering capacity is ${MAX_CATERING_PAX} persons total (selected ${ingGuestPricing.totalGuests}). Please reduce the event pax or additional guests.`
+        });
+      }
       const ingPaxScale = (pkgPax > 0 && ingGuestPricing.totalGuests > 0)
         ? Math.round((ingGuestPricing.totalGuests / pkgPax) * 1000) / 1000
         : 1;
@@ -1856,6 +1874,13 @@ exports.updateBooking = async (req, res) => {
     }
     if (typeof isElevenDigitPhone === 'function' && !isElevenDigitPhone(phone)) {
       return res.status(400).json({ error: 'Phone number must start with 09, be 11 digits, and be a real mobile number.' });
+    }
+    const rawAddGuestsProvided = additionalGuests !== undefined && additionalGuests !== null && String(additionalGuests).trim() !== '';
+    if (rawAddGuestsProvided && (!Number.isInteger(Number(additionalGuests)) || Number(additionalGuests) < 0 || Number(additionalGuests) > MAX_CATERING_PAX)) {
+      return res.status(400).json({ error: `Additional guests must be between 0 and ${MAX_CATERING_PAX}.` });
+    }
+    if (guests !== undefined && guests !== null && String(guests).trim() !== '' && Number(guests) > MAX_CATERING_PAX) {
+      return res.status(400).json({ error: `Maximum catering capacity is ${MAX_CATERING_PAX} persons per booking.` });
     }
     const addGuestsCount = Math.max(0, Math.trunc(Number(additionalGuests) || 0));
     const hasExplicitAdditionalGuests = additionalGuests !== undefined && additionalGuests !== null;

@@ -988,3 +988,80 @@ test('Sales Monitoring renders Money Losses; Perishable/Expiry is plain text; Co
     assert.equal(cCtx.data.clients[0].email, 'marco@example.com');
   }
 });
+
+test('150 max pax & 3-digit input cap enforced across Customer form, internal booking forms, and bookingsController', async () => {
+  const custHtml = read('Customer/index.html');
+  assert.match(custHtml, /id="event-pax"[^>]*max="150"[^>]*maxlength="3"/);
+  assert.match(custHtml, /id="additional-guests"[^>]*max="150"[^>]*maxlength="3"/);
+
+  // Run Customer sanitizePaxInput in VM to verify 10000000000000 -> 100 (3 digits) and 999 -> 150 cap
+  const sanStart = custHtml.indexOf('const MAX_CATERING_PAX = 150;');
+  const sanEnd = custHtml.indexOf('function checkEventPaxField()', sanStart);
+  assert.ok(sanStart >= 0 && sanEnd > sanStart);
+  const sanCtx = { Number, String, Math, parseInt, isFinite: Number.isFinite };
+  vm.runInNewContext(custHtml.slice(sanStart, sanEnd), sanCtx);
+  const inp1 = { value: '10000000000000' };
+  sanCtx.sanitizePaxInput(inp1, 150);
+  assert.equal(inp1.value, '100');
+  const inp2 = { value: '999' };
+  sanCtx.sanitizePaxInput(inp2, 150);
+  assert.equal(inp2.value, '150');
+  const inp3 = { value: '120' };
+  sanCtx.sanitizePaxInput(inp3, 100);
+  assert.equal(inp3.value, '100');
+
+  // Verify internal forms & booking-form.js enforce max 150
+  assert.match(read('Admin/Admin.html'), /id="bk-pax"[^>]*max="150"[^>]*maxlength="3"/);
+  assert.match(read('Admin/Admin.html'), /id="bk-addguests"[^>]*max="150"[^>]*maxlength="3"/);
+  assert.match(read('Manager/Manager.html'), /id="bk-pax"[^>]*max="150"[^>]*maxlength="3"/);
+  assert.match(read('Manager/Manager.html'), /id="bk-addguests"[^>]*max="150"[^>]*maxlength="3"/);
+  assert.match(read('Staff/Staff.html'), /id="bk-guests"[^>]*max="150"[^>]*maxlength="3"/);
+  assert.match(read('Admin/booking-form.js'), /var MAX_CATERING_PAX = 150;/);
+
+  // Verify backend createBooking rejects >150 customPax, additionalGuests, or combined package + additionalGuests
+  const { ctrl } = loadBookingsController({
+    queryFn: async (sql) => {
+      if (/FROM Packages/i.test(sql)) {
+        return [[{ id: 1, name: 'Package 100', price: 35000, max_guests: 100, min_guests: 0, main_course_limit: 0, dessert_limit: 0 }]];
+      }
+      if (/SELECT COUNT\(\*\) AS cnt/i.test(sql)) return [[{ cnt: 0 }]];
+      if (/SELECT id FROM Bookings/i.test(sql)) return [[]];
+      if (/^\s*SELECT/i.test(sql)) return [[]];
+      return [{ insertId: 101, affectedRows: 1 }];
+    }
+  });
+
+  const makeReq = (body, multipart = false) => ({
+    body,
+    is: (t) => multipart && t === 'multipart/form-data',
+    internalBooking: !multipart,
+    user: { role: multipart ? 'customer' : 'manager', username: 'test@example.com' }
+  });
+
+  const rCustomOver = makeRes();
+  await ctrl.createBooking(makeReq({
+    clientName: 'Juan Dela Cruz', address: 'Brgy. San Juan, Cainta, Rizal',
+    eventType: 'Wedding', package: 'Package 100', eventDate: '2030-12-20',
+    eventTime: '10:00', phone: '09171234567', customPax: '151', guests: '151', paymentOption: 'down', termsAccepted: 'true'
+  }, true), rCustomOver);
+  assert.equal(rCustomOver.statusCode, 400);
+  assert.match(rCustomOver.payload.error, /150/);
+
+  const rAddOver = makeRes();
+  await ctrl.createBooking(makeReq({
+    clientName: 'Juan Dela Cruz', address: 'Brgy. San Juan, Cainta, Rizal',
+    eventType: 'Wedding', package: 'Package 100', eventDate: '2030-12-20',
+    eventTime: '10:00', phone: '09171234567', additionalGuests: '10000000000000', guests: '100', paymentOption: 'down', termsAccepted: 'true'
+  }, true), rAddOver);
+  assert.equal(rAddOver.statusCode, 400);
+  assert.match(rAddOver.payload.error, /150/);
+
+  const rCombinedOver = makeRes();
+  await ctrl.createBooking(makeReq({
+    clientName: 'Juan Dela Cruz', address: 'Brgy. San Juan, Cainta, Rizal',
+    eventType: 'Wedding', package: 'Package 100', eventDate: '2030-12-20',
+    eventTime: '10:00', phone: '09171234567', additionalGuests: '60', guests: '100', paymentOption: 'down', termsAccepted: 'true'
+  }, true), rCombinedOver);
+  assert.equal(rCombinedOver.statusCode, 400);
+  assert.match(rCombinedOver.payload.error, /150/);
+});
